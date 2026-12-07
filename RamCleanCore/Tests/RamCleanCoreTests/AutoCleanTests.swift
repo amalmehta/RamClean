@@ -30,6 +30,7 @@ final class AutoCleanTests: XCTestCase {
     func testOffByDefaultAndNeverRunsWhenOff() {
         XCTAssertFalse(Preferences().autoCleanEnabled)
         XCTAssertEqual(Preferences().autoCleanHours, 6)
+        XCTAssertEqual(Preferences().autoCleanIdleMinutes, 60)
         let policy = AutoCleanPolicy(prefs: prefs(on: false))
         XCTAssertNil(policy.due(clock: AutoCleanClock(), system: tight, diskFullInDays: 1, now: now))
     }
@@ -38,36 +39,42 @@ final class AutoCleanTests: XCTestCase {
         let policy = AutoCleanPolicy(prefs: prefs())
         XCTAssertEqual(policy.due(clock: AutoCleanClock(), system: roomy, diskFullInDays: nil, now: now),
                        AutoCleanPlan(quitApps: true, clearBuildFolders: true, trigger: .scheduled))
-        XCTAssertNil(policy.due(clock: AutoCleanClock(lastScheduled: ago(5.9)), system: roomy, diskFullInDays: nil, now: now))
-        XCTAssertEqual(policy.due(clock: AutoCleanClock(lastScheduled: ago(6)), system: roomy, diskFullInDays: nil, now: now)?.trigger, .scheduled)
+        let sweptJustNow = { [self] (scheduled: Double) in AutoCleanClock(lastScheduled: ago(scheduled), lastApps: ago(0.1), lastDisk: ago(scheduled)) }
+        XCTAssertNil(policy.due(clock: sweptJustNow(5.9), system: roomy, diskFullInDays: nil, now: now))
+        XCTAssertEqual(policy.due(clock: sweptJustNow(6), system: roomy, diskFullInDays: nil, now: now)?.trigger, .scheduled)
         var p = prefs(); p.autoCleanHours = 12
-        XCTAssertNil(AutoCleanPolicy(prefs: p).due(clock: AutoCleanClock(lastScheduled: ago(11)), system: roomy, diskFullInDays: nil, now: now))
+        XCTAssertNil(AutoCleanPolicy(prefs: p).due(clock: sweptJustNow(11), system: roomy, diskFullInDays: nil, now: now))
     }
 
-    func testTightMemoryBringsTheAppHalfForwardAtMostHourly() {
+    func testAppHalfSweepsEveryFifteenMinutesBetweenFullCleans() {
         let policy = AutoCleanPolicy(prefs: prefs())
-        let clock = AutoCleanClock(lastScheduled: ago(2), lastApps: ago(2), lastDisk: ago(2))
-        XCTAssertEqual(policy.due(clock: clock, system: tight, diskFullInDays: nil, now: now),
-                       AutoCleanPlan(quitApps: true, clearBuildFolders: false, trigger: .memoryTight))
-        // macOS's own pressure level counts even when % used looks fine.
-        XCTAssertEqual(policy.due(clock: clock, system: pressured, diskFullInDays: nil, now: now)?.trigger, .memoryTight)
-        let justRan = AutoCleanClock(lastScheduled: ago(2), lastApps: ago(0.5), lastDisk: ago(2))
-        XCTAssertNil(policy.due(clock: justRan, system: tight, diskFullInDays: nil, now: now))
+        let swept = { [self] (minutes: Double) in AutoCleanClock(lastScheduled: ago(2), lastApps: ago(minutes / 60), lastDisk: ago(2)) }
+        XCTAssertEqual(policy.due(clock: swept(15), system: roomy, diskFullInDays: nil, now: now),
+                       AutoCleanPlan(quitApps: true, clearBuildFolders: false, trigger: .appSweep))
+        XCTAssertNil(policy.due(clock: swept(14), system: roomy, diskFullInDays: nil, now: now))
+        // Same sweep, labelled for the notice, when memory is tight or macOS reports pressure.
+        XCTAssertEqual(policy.due(clock: swept(15), system: tight, diskFullInDays: nil, now: now)?.trigger, .memoryTight)
+        XCTAssertEqual(policy.due(clock: swept(15), system: pressured, diskFullInDays: nil, now: now)?.trigger, .memoryTight)
+        // Tight memory doesn't bring it forward any further: the idle wait is the safeguard.
+        XCTAssertNil(policy.due(clock: swept(5), system: tight, diskFullInDays: nil, now: now))
     }
 
     func testDiskForecastBringsTheDiskHalfForward() {
         let policy = AutoCleanPolicy(prefs: prefs())
-        let clock = AutoCleanClock(lastScheduled: ago(2), lastApps: ago(2), lastDisk: ago(2))
+        let clock = AutoCleanClock(lastScheduled: ago(2), lastApps: ago(0.1), lastDisk: ago(2))
         XCTAssertEqual(policy.due(clock: clock, system: roomy, diskFullInDays: 2.5, now: now),
                        AutoCleanPlan(quitApps: false, clearBuildFolders: true, trigger: .diskForecast))
         XCTAssertNil(policy.due(clock: clock, system: roomy, diskFullInDays: 3.5, now: now))
-        XCTAssertNil(policy.due(clock: AutoCleanClock(lastScheduled: ago(2), lastDisk: ago(0.2)), system: roomy, diskFullInDays: 1, now: now))
+        XCTAssertNil(policy.due(clock: AutoCleanClock(lastScheduled: ago(2), lastApps: ago(0.1), lastDisk: ago(0.2)), system: roomy, diskFullInDays: 1, now: now))
     }
 
     func testClockRecordsEachHalf() {
         var clock = AutoCleanClock()
         clock.ran(AutoCleanPlan(quitApps: true, clearBuildFolders: false, trigger: .memoryTight), at: now)
         XCTAssertEqual(clock, AutoCleanClock(lastScheduled: nil, lastApps: now, lastDisk: nil))
+        let later = now.addingTimeInterval(900)
+        clock.ran(AutoCleanPlan(quitApps: true, clearBuildFolders: false, trigger: .appSweep), at: later)
+        XCTAssertEqual(clock, AutoCleanClock(lastScheduled: nil, lastApps: later, lastDisk: nil))
         clock.ran(AutoCleanPlan(quitApps: true, clearBuildFolders: true, trigger: .scheduled), at: now)
         XCTAssertEqual(clock, AutoCleanClock(lastScheduled: now, lastApps: now, lastDisk: now))
     }
@@ -79,14 +86,15 @@ final class AutoCleanTests: XCTestCase {
         let list = [
             assessment("Figma", mb: 1800, idle: 300),
             assessment("Slack", mb: 900, idle: 125),
-            assessment("Notes", mb: 900, idle: 90),                                  // idle under 2 h
+            assessment("Pages", mb: 600, idle: 75),
+            assessment("Notes", mb: 900, idle: 50),                                  // idle under 1 h
             assessment("Preview", mb: 120, idle: 600),                               // too small to matter
             assessment("Music", mb: 700, idle: 600, verdict: .protected(.busy(.playingAudio))),
             assessment("Xcode", mb: 4000, idle: 600, verdict: .protected(.alwaysKeep)),
             assessment("Mail", mb: 700, idle: 600, verdict: .keep),
             assessment("helper", mb: 700, idle: 600, kind: .background),
         ]
-        XCTAssertEqual(policy.appsToQuit(list).map(\.group.name), ["Figma", "Slack"])
+        XCTAssertEqual(policy.appsToQuit(list).map(\.group.name), ["Figma", "Slack", "Pages"])
     }
 
     func testOnlySafeBuildFoldersThatStillExistAreTrashed() throws {
@@ -124,6 +132,8 @@ final class AutoCleanTests: XCTestCase {
         XCTAssertEqual(t.body, "Quit Figma and Slack (idle, marked deadweight); moved 2 old project build folders to the Trash.")
         let m = try XCTUnwrap(AutoCleanSummary.text(quit: [("Figma", 2 << 30)], trashed: [], trigger: .memoryTight))
         XCTAssertEqual(m.body, "Memory was getting tight. Quit Figma (idle, marked deadweight).")
+        let sweep = try XCTUnwrap(AutoCleanSummary.text(quit: [("Figma", 2 << 30)], trashed: [], trigger: .appSweep))
+        XCTAssertEqual(sweep.body, "Quit Figma (idle, marked deadweight).")
         let d = try XCTUnwrap(AutoCleanSummary.text(quit: [], trashed: [folders[0]], trigger: .diskForecast))
         XCTAssertEqual(d.body, "The disk was on course to fill. Moved 1 old project build folder to the Trash.")
         XCTAssertEqual(AutoCleanSummary.list(["A", "B", "C", "D", "E"]), "A, B and 3 more")
@@ -169,5 +179,21 @@ final class AutoCleanTests: XCTestCase {
         XCTAssertEqual(stats.timesQuit, 1, "the automatic quit isn't counted as yours")
         XCTAssertEqual(stats.regrets, 1)
         XCTAssertEqual(stats.recentAnswers, [.quit, .kept], "your quit stays; the reopen adds a keep")
+    }
+
+    // MARK: Saved settings
+
+    func testOldDefaultIdleWaitMovesToOneHourOnce() throws {
+        func decode(_ json: String) throws -> Preferences { try JSONDecoder().decode(Preferences.self, from: Data(json.utf8)) }
+        // Saved before the change: still the old 2-hour default, so it moves.
+        let old = try decode(#"{"autoCleanIdleMinutes": 120, "autoCleanHours": 6}"#)
+        XCTAssertEqual(old.autoCleanIdleMinutes, 60)
+        XCTAssertEqual(old.revision, Preferences.currentRevision)
+        // Picked 2 hours in Settings after the change: stays.
+        XCTAssertEqual(try decode(#"{"autoCleanIdleMinutes": 120, "revision": 1}"#).autoCleanIdleMinutes, 120)
+        // Anything else is left alone, and a save/load round trip changes nothing.
+        XCTAssertEqual(try decode(#"{"autoCleanIdleMinutes": 30}"#).autoCleanIdleMinutes, 30)
+        var picked = Preferences(); picked.autoCleanIdleMinutes = 120
+        XCTAssertEqual(try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(picked)), picked)
     }
 }

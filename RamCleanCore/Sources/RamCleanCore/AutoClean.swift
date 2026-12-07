@@ -2,9 +2,12 @@ import Foundation
 
 /// Why an automatic clean is running now.
 public enum AutoCleanTrigger: String, Codable, Sendable {
-    /// The regular run, every `autoCleanHours`.
+    /// The regular run of both halves, every `autoCleanHours`.
     case scheduled
-    /// Memory reached the suggest line (or macOS reports pressure) between runs.
+    /// The app half's own run, every `AutoCleanPolicy.appSweepMinutes`, so an idle deadweight
+    /// app is quit soon after it crosses `autoCleanIdleMinutes` rather than hours later.
+    case appSweep
+    /// An app sweep while memory is at the suggest line (or macOS reports pressure).
     case memoryTight
     /// Free space is on course to reach the disk alert line within `AutoCleanPolicy.forecastDays`.
     case diskForecast
@@ -42,27 +45,32 @@ public struct AutoCleanClock: Codable, Equatable, Sendable {
 public struct AutoCleanPolicy {
     public var prefs: Preferences
 
-    /// An early clean (memory or disk forecast) waits at least this long after the last one
-    /// of its half, so a Mac that stays tight isn't cleaned over and over.
+    /// The app half runs this often. Looking for idle deadweight apps costs nothing (it's a
+    /// filter over the list each check already makes), and the idle wait, not this, is what keeps
+    /// it from quitting something you're coming back to. 15 minutes batches quits into few notices.
+    public static let appSweepMinutes = 15.0
+    /// An early disk clean (forecast) waits at least this long after the last one, so a disk
+    /// that stays on course to fill isn't scanned and cleaned over and over.
     public static let earlyGap: TimeInterval = 3600
     /// The disk half runs early when the forecast says the alert line is this close.
     public static let forecastDays = 3.0
 
     public init(prefs: Preferences) { self.prefs = prefs }
 
-    /// What to do now, or nil. A scheduled run does both halves; between runs, tight memory
-    /// brings the app half forward and a disk forecast brings the disk half forward.
+    /// What to do now, or nil. A scheduled run does both halves; between runs, the app half
+    /// sweeps every `appSweepMinutes` and a disk forecast brings the disk half forward.
     public func due(clock: AutoCleanClock, system: SystemSnapshot, diskFullInDays: Double?, now: Date) -> AutoCleanPlan? {
         guard prefs.autoCleanEnabled else { return nil }
         let every = max(1, prefs.autoCleanHours) * 3600
         if clock.lastScheduled.map({ now.timeIntervalSince($0) >= every }) ?? true {
             return AutoCleanPlan(quitApps: true, clearBuildFolders: true, trigger: .scheduled)
         }
-        func rested(_ last: Date?) -> Bool { last.map { now.timeIntervalSince($0) >= Self.earlyGap } ?? true }
-        if SuggestionPolicy(prefs: prefs).memoryIsTight(system), rested(clock.lastApps) {
-            return AutoCleanPlan(quitApps: true, clearBuildFolders: false, trigger: .memoryTight)
+        func rested(_ last: Date?, _ gap: TimeInterval) -> Bool { last.map { now.timeIntervalSince($0) >= gap } ?? true }
+        if rested(clock.lastApps, Self.appSweepMinutes * 60) {
+            let tight = SuggestionPolicy(prefs: prefs).memoryIsTight(system)
+            return AutoCleanPlan(quitApps: true, clearBuildFolders: false, trigger: tight ? .memoryTight : .appSweep)
         }
-        if let days = diskFullInDays, days <= Self.forecastDays, rested(clock.lastDisk) {
+        if let days = diskFullInDays, days <= Self.forecastDays, rested(clock.lastDisk, Self.earlyGap) {
             return AutoCleanPlan(quitApps: false, clearBuildFolders: true, trigger: .diskForecast)
         }
         return nil
@@ -117,7 +125,7 @@ public enum AutoCleanSummary {
         var body = parts.joined(separator: "; ")
         body = body.prefix(1).uppercased() + body.dropFirst() + "."
         switch trigger {
-        case .scheduled: break
+        case .scheduled, .appSweep: break
         case .memoryTight: body = "Memory was getting tight. " + body
         case .diskForecast: body = "The disk was on course to fill. " + body
         }

@@ -43,10 +43,15 @@ public struct Preferences: Codable, Equatable, Sendable {
     /// Clean up by itself: quit idle deadweight apps and trash old projects' build folders.
     /// Off until you turn it on, since it acts without asking.
     public var autoCleanEnabled = false
-    /// Hours between automatic cleans (tight memory or a disk forecast can bring one forward).
+    /// Hours between full automatic cleans, the build-folder half included (the app half also
+    /// sweeps every `AutoCleanPolicy.appSweepMinutes`; a disk forecast can bring the folders forward).
     public var autoCleanHours: Double = 6
     /// An app must have been out of front this long before it's quit automatically.
-    public var autoCleanIdleMinutes: Double = 120
+    public var autoCleanIdleMinutes: Double = 60
+    /// Which one-time moves of saved settings have run (see `migrate`). Saved settings from
+    /// before this field existed read as 0.
+    public var revision = Preferences.currentRevision
+    public static let currentRevision = 1
     public var alwaysKeep: [String] = []
     /// Bundle IDs treated as work tools. A trailing "*" matches a prefix.
     public var workTools: [String] = Preferences.defaultWorkTools
@@ -100,5 +105,18 @@ public struct Preferences: Codable, Equatable, Sendable {
         autoCleanIdleMinutes = v(.autoCleanIdleMinutes, autoCleanIdleMinutes)
         alwaysKeep = v(.alwaysKeep, alwaysKeep)
         workTools = v(.workTools, workTools)
+        revision = (try? c.decodeIfPresent(Int.self, forKey: .revision)).flatMap { $0 } ?? 0
+        migrate()
+    }
+
+    /// Moves saved values that are still an old default to the new default, once, so a change of
+    /// default reaches people who already have RamClean. Values someone picked stay as they are.
+    mutating func migrate() {
+        if revision < 1 {
+            // 2026-12-07: the automatic clean's idle wait went from 2 hours to 1. There was no
+            // control for it before this, so a saved 120 can only be the old default.
+            if autoCleanIdleMinutes == 120 { autoCleanIdleMinutes = 60 }
+        }
+        revision = Self.currentRevision
     }
 }

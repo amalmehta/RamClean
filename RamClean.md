@@ -547,6 +547,11 @@ Asked and answered (2026-10-07):
   (Undo / Dismiss), because on the owner's Mac macOS never delivered the notification's Undo
   press to RamClean.
   Trade-off accepted: freed memory vs. losing your place in an app when a quit is wrong.
+- (2026-12-07) "Far more proactive": the automatic clean sweeps for idle deadweight apps every
+  15 minutes and quits ones out of front for 1 hour (was every 6 h and 2 h; 30 min / 1 h / 2 h
+  in Settings). Build folders stay every 6 h. Saved settings still at the old 2 h move to 1 h
+  once; the clean stays opt-in (it was off on the owner's Mac). Picked from the owner's own
+  answers: quits regretted ~1 in 3 at 20–45 min idle, 2 of 27 at 60–120 min.
 
 Decided without asking:
 - Menu bar item + regular Dock app (so ⌘, and the window behave normally), macOS 14+.
@@ -610,3 +615,4 @@ CHANGELOG:
 - 2026-11-24 — Undo for the automatic clean in the Activity Log too (notification button presses weren't reaching the app); "Last clean" in Settings now updates while open
 - 2026-11-25 — quitting an app yourself (Cmd-Q, the Dock) that you haven't had in front for a minute teaches the model "deadweight" (source "manual quit"); the Model tab counts these answers
 - 2026-11-26 — removed the Model tab's held-out accuracy (near-identical answers in training and test made it look better than it was); manual quits count at most once per app a day and flip to "keep" if you reopen the app within 30 minutes; a first-run Set up RamClean sheet for Open at login, notifications and Accessibility
+- 2026-12-07 — the automatic clean is far more proactive: it looks for idle deadweight apps every 15 minutes (was every 6 hours) and quits ones you haven't had in front for 1 hour (was 2; 30 min, 1 h or 2 h in Settings); build folders stay every 6 hours; later cleans join the Activity Log's Undo bar instead of replacing it

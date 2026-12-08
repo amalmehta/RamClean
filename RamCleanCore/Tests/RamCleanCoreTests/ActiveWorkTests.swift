@@ -195,4 +195,42 @@ final class ActiveWorkTests: XCTestCase {
                                   cpuAverage: 0, minutesSinceActive: 0)
         XCTAssertEqual(ProtectionRules.reason(for: g, c), .busy(.agentRunning))
     }
+
+    /// Shaped like `IOPMCopyAssertionsByProcess`'s answer while a sound played (macOS 26), and
+    /// giving the same assertions `pmset -g assertions` printed at that moment.
+    func testAssertionsFromThePowerManagerMatchPmset() {
+        let byPID: NSDictionary = [
+            NSNumber(value: 284): [[
+                "AssertPID": NSNumber(value: 284), "Process Name": "coreaudiod",
+                "AssertType": "PreventUserIdleSystemSleep",
+                "AssertName": "com.apple.audio.CC-22-FE-69-ED-96:output.context.preventuseridlesleep",
+                "AssertionOnBehalfOfPID": NSNumber(value: 93888),
+                "ResourcesUsed": ["audio-out", "CC-22-FE-69-ED-96:output"],
+            ] as NSDictionary],
+            NSNumber(value: 52380): [[
+                "AssertPID": NSNumber(value: 52380), "Process Name": "Claude",
+                "AssertType": "NoIdleSleepAssertion", "AssertName": "Electron",
+            ] as NSDictionary, ["AssertName": "no type, skipped"] as NSDictionary],
+        ]
+        let pmset = """
+        Listed by owning process:
+           pid 284(coreaudiod): [0x0005306e0001a093] 00:00:00 PreventUserIdleSystemSleep named: "com.apple.audio.CC-22-FE-69-ED-96:output.context.preventuseridlesleep"
+        \tCreated for PID: 93888.
+        \tResources: audio-out CC-22-FE-69-ED-96:output
+           pid 52380(Claude): [0x00050e4e000189ca] 02:25:36 NoIdleSleepAssertion named: "Electron"
+        """
+        let fromIOKit = PowerAssertions.from(byPID: byPID)
+        XCTAssertEqual(fromIOKit, PowerAssertions.parse(pmset))
+        XCTAssertEqual(fromIOKit.first?.pid, 93888)
+        XCTAssertTrue(fromIOKit.first?.isAudioOutput ?? false)
+        XCTAssertTrue(fromIOKit.last?.preventsSleep ?? false)
+    }
+
+    /// On this Mac, the power manager and pmset list the same assertions.
+    func testLiveReadMatchesPmset() {
+        let key = { (a: PowerAssertion) in "\(a.ownerPID) \(a.type) \(a.name) \(a.createdForPID ?? 0)" }
+        let live = Set(PowerAssertions.read().map(key)), text = Set(PowerAssertions.readWithPmset().map(key))
+        // Assertions come and go between the two reads; nearly all should agree.
+        XCTAssertGreaterThanOrEqual(Double(live.intersection(text).count), Double(max(live.count, text.count)) * 0.8)
+    }
 }

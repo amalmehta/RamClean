@@ -221,7 +221,8 @@ final class AppModel: ObservableObject {
         let assessor = Assessor(prefs: prefs, frontmostKey: frontmost?.key, selfBundleID: Bundle.main.bundleIdentifier,
                                 audioPIDs: audio, activeWork: busy, cpuAverages: averages, now: now)
         let store = habitStore, model = model
-        let result = assessor.assess(groups, stats: { store.stats(for: $0, now: now) }, score: { model.score($0) })
+        let days = store.recentDays(now)
+        let result = assessor.assess(groups, stats: { store.stats(for: $0, now: now, days: days) }, score: { model.score($0) })
 
         system = snapshot
         assessments = result
@@ -239,11 +240,12 @@ final class AppModel: ObservableObject {
         let floor = Int64(Double(snapshot.diskTotal) * (1 - prefs.diskAlertUsedPercent / 100))
         diskFullInDays = diskHistory.daysUntil(free: floor, now: now)
         if !notificationsPaused { checkDiskForecast(snapshot, now: now) }
-        habits = habitStore.habits.values.sorted { lhs, rhs in
-            (habitStore.stats(for: lhs.key, now: now).avgDailyMinutes14d) > (habitStore.stats(for: rhs.key, now: now).avgDailyMinutes14d)
-        }
+        // Each app's average once, then sort: working it out inside the comparison cost about
+        // 46,000 date strings a check with 215 apps, most of RamClean's own CPU (2026-12-07).
+        let daily = habitStore.habits.mapValues { store.stats(for: $0.key, now: now, days: days).avgDailyMinutes14d }
+        habits = habitStore.habits.values.sorted { daily[$0.key, default: 0] > daily[$1.key, default: 0] }
         for (r, outcome) in kills.expire(now: now) { resolve(r, outcome, at: now) }
-        habitStore.save(now: now)
+        habitStore.saveIfDue(now: now)
 
         if pausedUntil.map({ $0 <= now }) ?? false { resumeNotifications() }
         guard !notificationsPaused else { return }
@@ -278,8 +280,18 @@ final class AppModel: ObservableObject {
         habitStore.creditForeground(key: f.key, name: f.name, seconds: min(now.timeIntervalSince(lastCredit), 120), at: now)
     }
 
+    /// Saves the habit log now, with usage time up to this moment. On quit and before sleep,
+    /// since between those it's only written every few minutes.
+    func saveHabits() {
+        creditForeground(now: Date())
+        habitStore.save()
+    }
+
     private func observeWorkspace() {
         let nc = NSWorkspace.shared.notificationCenter
+        observers.append(nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.saveHabits() }
+        })
         func app(_ n: Notification) -> NSRunningApplication? { n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication }
         observers.append(nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             guard let a = app(n) else { return }

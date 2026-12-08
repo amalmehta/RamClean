@@ -59,6 +59,7 @@ RamClean/
 │       ├── LicensingTests.swift  Licensing against a fake HTTP client
 │       ├── AutoCleanTests.swift  Automatic clean: schedule, early triggers, what it touches, learning
 │       ├── WeeklySummaryTests.swift This Week's sums against Fixtures/week-events.jsonl
+│       ├── HabitStoreSpeedTests.swift Habit log per-check costs: stats from day keys, five-minute save
 │       ├── SampleBenchmark.swift Opt-in timing of a live check (RAMCLEAN_BENCH=1)
 │       └── ScanBenchmark.swift   Opt-in timing of a real disk scan (RAMCLEAN_BENCH=1)
 ├── site/                         The product website (static HTML, light and dark, phone-friendly)

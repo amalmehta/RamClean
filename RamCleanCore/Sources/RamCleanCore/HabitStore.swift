@@ -77,6 +77,12 @@ public final class HabitStore {
     public let directory: URL
     private let calendar: Calendar
     private var dirty = false
+    /// An answer (keep, quit, forget) is waiting to be saved: those go out on the next check.
+    private var answered = false
+    private var lastSaved: Date?
+    /// Usage time is saved at most this often (plus on quit and sleep): it changes on nearly every
+    /// check, and rewriting the whole file each time cost ~100 KB of disk writes every 30 s.
+    public static let saveEvery: TimeInterval = 300
     private static let keepDays = 60
     private static let maxRecent = 500
     private static let keepAnswers = 10
@@ -152,6 +158,7 @@ public final class HabitStore {
         default: break
         }
         habits[key]!.answers = Array(answers.suffix(Self.keepAnswers))
+        answered = true
         log(kind, key: key, name: name, detail: detail, bytes: bytes, at: now)
     }
 
@@ -161,7 +168,7 @@ public final class HabitStore {
         if var h = habits[key] {
             h.answers = []; h.timesKept = 0; h.timesQuitBySuggestion = 0; h.regrets = 0
             habits[key] = h
-            dirty = true
+            dirty = true; answered = true
         }
         log(.forgotten, key: key, name: habits[key]?.name ?? name, detail: "Learned answers cleared", at: now)
     }
@@ -184,13 +191,23 @@ public final class HabitStore {
         if let data = try? Self.encoder.encode(["trackingSince": trackingSince]) { try? data.write(to: metaURL, options: .atomic) }
     }
 
+    /// The day keys of the 14 days ending `now`, newest first. Work it out once per check and
+    /// pass it to `stats(for:now:days:)`: building date strings is most of what `stats` costs.
+    public func recentDays(_ now: Date) -> [String] {
+        (0..<14).compactMap { calendar.date(byAdding: .day, value: -$0, to: now) }.map(dayKey)
+    }
+
     public func stats(for key: String, now: Date) -> HabitStats {
+        stats(for: key, now: now, days: recentDays(now))
+    }
+
+    /// `days` comes from `recentDays(now)`.
+    public func stats(for key: String, now: Date, days days14: [String]) -> HabitStats {
         let neverSeen = min(max(0, now.timeIntervalSince(trackingSince) / 60), 20_160)
         guard let h = habits[key] else {
             return HabitStats(minutesSinceActive: neverSeen, foregroundMinutesToday: 0, avgDailyMinutes14d: 0,
                               daysUsed14d: 0, launches7d: 0, timesKept: 0, timesQuit: 0, regrets: 0, everActive: false)
         }
-        let days14 = (0..<14).compactMap { calendar.date(byAdding: .day, value: -$0, to: now) }.map(dayKey)
         let fg = days14.map { h.foregroundSecondsByDay[$0] ?? 0 }
         let launches = days14.prefix(7).map { h.launchesByDay[$0] ?? 0 }.reduce(0, +)
         let since = h.lastActive.map { max(0, now.timeIntervalSince($0) / 60) } ?? neverSeen
@@ -206,6 +223,13 @@ public final class HabitStore {
             recentAnswers: h.answers ?? [])
     }
 
+    /// What each check calls: saves when something changed and either an answer is waiting or
+    /// `saveEvery` has passed since the last save. Call `save` directly on quit and sleep.
+    public func saveIfDue(now: Date) {
+        guard dirty, answered || lastSaved.map({ now.timeIntervalSince($0) >= Self.saveEvery }) ?? true else { return }
+        save(now: now)
+    }
+
     /// Writes habits.json if anything changed and drops days older than 60.
     public func save(now: Date = Date()) {
         guard dirty else { return }
@@ -217,7 +241,7 @@ public final class HabitStore {
             }
         }
         if let data = try? Self.encoder.encode(habits) { try? data.write(to: habitsURL, options: .atomic) }
-        dirty = false
+        dirty = false; answered = false; lastSaved = now
     }
 
     public func clear() {

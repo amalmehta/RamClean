@@ -1,4 +1,5 @@
 import Foundation
+import IOKit.pwr_mgt
 
 /// Why an app is in the middle of something right now. A busy app is never suggested.
 public enum ActiveWorkReason: Equatable, Sendable {
@@ -174,8 +175,38 @@ public struct PowerAssertion: Equatable, Sendable {
 }
 
 public enum PowerAssertions {
-    /// Runs `pmset -g assertions`, giving up after two seconds so a stuck pmset can't stall sampling.
-    public static func read(timeout: TimeInterval = 2) -> [PowerAssertion] {
+    /// Asks the power manager directly for every assertion, by owning process: the same list
+    /// `pmset -g assertions` prints, without starting pmset and parsing its text on every check
+    /// (5,760 launches a day at a 15-second check).
+    public static func read() -> [PowerAssertion] {
+        var out: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsByProcess(&out) == kIOReturnSuccess, let byPID = out?.takeRetainedValue() else { return [] }
+        return from(byPID: byPID as NSDictionary)
+    }
+
+    /// Turns `IOPMCopyAssertionsByProcess`'s dictionary (owner PID → list of assertions) into
+    /// assertions. Keys checked against pmset's output on macOS 26: "Created for PID" is
+    /// `AssertionOnBehalfOfPID`, "Resources" is `ResourcesUsed`.
+    public static func from(byPID: NSDictionary) -> [PowerAssertion] {
+        var result: [PowerAssertion] = []
+        for case let (pid as NSNumber, list as [NSDictionary]) in byPID {
+            for d in list {
+                guard let type = d["AssertType"] as? String else { continue }
+                result.append(PowerAssertion(
+                    ownerPID: (d["AssertPID"] as? NSNumber)?.int32Value ?? pid.int32Value,
+                    ownerName: d["Process Name"] as? String ?? "",
+                    type: type,
+                    name: d["AssertName"] as? String ?? "",
+                    createdForPID: (d["AssertionOnBehalfOfPID"] as? NSNumber)?.int32Value,
+                    resources: d["ResourcesUsed"] as? [String] ?? []))
+            }
+        }
+        return result.sorted { ($0.ownerPID, $0.name) < ($1.ownerPID, $1.name) }
+    }
+
+    /// The old way, kept for comparison and tests: runs `pmset -g assertions`, giving up after
+    /// two seconds so a stuck pmset can't stall sampling.
+    public static func readWithPmset(timeout: TimeInterval = 2) -> [PowerAssertion] {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
         task.arguments = ["-g", "assertions"]

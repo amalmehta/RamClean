@@ -47,7 +47,10 @@ private struct GeneralSettings: View {
             Button("Send a test notification") { model.notifier.sendTest() }
             Toggle("Clean up automatically", isOn: $model.prefs.autoCleanEnabled)
             if model.prefs.autoCleanEnabled {
-                Picker("Every", selection: $model.prefs.autoCleanHours) {
+                Picker("Quit apps idle for", selection: $model.prefs.autoCleanIdleMinutes) {
+                    ForEach([30.0, 60, 120], id: \.self) { Text(Format.duration(minutes: $0)).tag($0) }
+                }
+                Picker("Clear old build folders every", selection: $model.prefs.autoCleanHours) {
                     ForEach([6.0, 8, 12], id: \.self) { Text("\(Int($0)) hours").tag($0) }
                 }
                 if let last = [model.autoCleanClock.lastScheduled, model.autoCleanClock.lastApps, model.autoCleanClock.lastDisk].compactMap({ $0 }).max() {
@@ -56,7 +59,7 @@ private struct GeneralSettings: View {
                     }
                 }
             }
-            Text("Quits apps marked deadweight that you haven't used for \(Format.duration(minutes: model.prefs.autoCleanIdleMinutes)) and that have no unsaved changes, and moves build folders of projects untouched for \(Int(model.prefs.activeDays)) days to the Trash. It runs sooner when memory gets tight or the disk is on course to fill within 3 days. One notification says what it did, and Undo is on it and at the top of the Activity Log.")
+            Text("Every 15 minutes, quits apps marked deadweight that you haven't used for \(Format.duration(minutes: model.prefs.autoCleanIdleMinutes)) and that have no unsaved changes. A shorter wait frees memory sooner; a longer one quits fewer apps you were coming back to. Every \(Int(model.prefs.autoCleanHours)) hours, or sooner if the disk is on course to fill within 3 days, it also moves build folders of projects untouched for \(Int(model.prefs.activeDays)) days to the Trash. A notification says what it did, and Undo is on it and at the top of the Activity Log.")
                 .font(.caption).foregroundStyle(.secondary)
             Picker("Check every", selection: $model.prefs.checkInterval) {
                 ForEach([5.0, 10, 15, 30, 60, 120], id: \.self) { Text("\(Int($0)) seconds").tag($0) }

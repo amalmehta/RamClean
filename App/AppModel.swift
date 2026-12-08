@@ -743,9 +743,9 @@ final class AppModel: ObservableObject {
 
     // MARK: - Automatic clean
 
-    /// Every check: if a clean is due (every `autoCleanHours`, or sooner when memory is tight or
-    /// the disk is on course to fill), quit idle deadweight apps and trash old projects' build
-    /// folders, then send one notification with Undo. Off unless you turned it on; held while
+    /// Every check: if a clean is due (apps every 15 minutes; build folders every `autoCleanHours`,
+    /// or sooner when the disk is on course to fill), quit idle deadweight apps and trash old
+    /// projects' build folders, then send one notification with Undo when it did something. Off unless you turned it on; held while
     /// notifications are paused, since that's when you're presenting or on a call.
     private func checkAutoClean(_ s: SystemSnapshot, _ list: [Assessment], now: Date) {
         let policy = AutoCleanPolicy(prefs: prefs)
@@ -764,8 +764,17 @@ final class AppModel: ObservableObject {
                 self.autoCleaning = false
                 guard let text = AutoCleanSummary.text(quit: quit.map { ($0.name, $0.bytes) }, trashed: trashed.map(\.item),
                                                        trigger: plan.trigger) else { return }
-                self.lastAutoClean = AutoCleanUndo(date: now, title: text.title, body: text.body,
-                                                   trashed: trashed, apps: quit.map(\.key))
+                // App sweeps run every 15 minutes, so fold this clean into one still waiting in the
+                // Activity Log rather than replacing it: an earlier clean's Undo isn't lost.
+                let earlier = self.lastAutoClean
+                let newKeys = Set(quit.map(\.key))
+                let allQuit = (earlier?.quit ?? []).filter { !newKeys.contains($0.key) } + quit
+                let allTrashed = (earlier?.trashed ?? []) + trashed
+                let shown = earlier == nil ? text
+                    : AutoCleanSummary.text(quit: allQuit.map { ($0.name, $0.bytes) }, trashed: allTrashed.map(\.item),
+                                            trigger: plan.trigger) ?? text
+                self.lastAutoClean = AutoCleanUndo(date: now, title: shown.title, body: shown.body,
+                                                   trashed: allTrashed, quit: allQuit)
                 self.notifier.autoCleaned(text)
             }
             guard plan.clearBuildFolders else { return finish([]) }
@@ -967,7 +976,7 @@ final class AppModel: ObservableObject {
         let failures = putBack(last.items)
         // If that batch was an automatic clean's, its folders are back now; keep only its app half.
         if let auto = lastAutoClean, Set(auto.trashed.map(\.item.path)).isSubset(of: Set(last.items.map(\.item.path))) {
-            lastAutoClean = auto.apps.isEmpty ? nil : AutoCleanUndo(date: auto.date, title: auto.title, body: auto.body, trashed: [], apps: auto.apps)
+            lastAutoClean = auto.apps.isEmpty ? nil : AutoCleanUndo(date: auto.date, title: auto.title, body: auto.body, trashed: [], quit: auto.quit)
         }
         done(failures.isEmpty ? nil : failures.joined(separator: "\n"))
     }
@@ -1258,13 +1267,15 @@ enum Format {
     static func duration(minutes m: Double) -> String { HumanFormat.duration(minutes: m) }
 }
 
-/// What the last automatic clean did, so it can be undone from the Activity Log.
+/// What the last automatic clean did (with any later cleans folded in until it's undone or
+/// dismissed), so it can be undone from the Activity Log.
 struct AutoCleanUndo {
     var date: Date
     /// The notification's text, e.g. "Freed 2.9 GB of memory" / "Quit Xcode (idle, marked deadweight); …".
     var title: String
     var body: String
     var trashed: [(item: DiskItem, inTrash: URL)]
-    /// Habit keys of the apps it quit, reopened on Undo.
-    var apps: [String]
+    /// The apps it quit (habit key, name, memory); reopened on Undo.
+    var quit: [(key: String, name: String, bytes: UInt64)]
+    var apps: [String] { quit.map(\.key) }
 }

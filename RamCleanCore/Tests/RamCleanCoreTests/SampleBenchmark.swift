@@ -10,14 +10,22 @@ final class SampleBenchmark: XCTestCase {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["RAMCLEAN_BENCH"] == "1")
         let procs = ProcessSampler(), system = SystemSampler()
         _ = procs.sample(); _ = system.sample()
-        for _ in 0..<3 {
-            var t = Date(); let p = procs.sample(); let tp = Date().timeIntervalSince(t)
-            t = Date(); _ = system.sample(); let ts = Date().timeIntervalSince(t)
-            t = Date(); _ = AudioActivity.pidsPlayingAudio(); let ta = Date().timeIntervalSince(t)
-            t = Date(); _ = AppGrouper.group(p, apps: []); let tg = Date().timeIntervalSince(t)
-            print(String(format: "BENCH processes %.0f ms (%d), system %.0f ms, audio %.0f ms, grouping %.0f ms",
-                         tp * 1000, p.count, ts * 1000, ta * 1000, tg * 1000))
+        for _ in 0..<5 {
+            let (p, tp) = Self.time { procs.sample() }
+            let (_, ts) = Self.time { system.sample() }
+            let (_, ta) = Self.time { AudioActivity.pidsPlayingAudio() }
+            let (_, tg) = Self.time { AppGrouper.group(p, apps: []) }
+            print(String(format: "BENCH processes %@ (%d), system %@, audio %@, grouping %@", tp, p.count, ts, ta, tg))
         }
+    }
+
+    /// Wall time and this thread's CPU time, as "wall ms / cpu ms": a call that mostly waits
+    /// on another process (Core Audio's server) shows a small CPU number.
+    static func time<T>(_ body: () -> T) -> (T, String) {
+        let w = DispatchTime.now().uptimeNanoseconds, c = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let r = body()
+        let wall = Double(DispatchTime.now().uptimeNanoseconds - w) / 1e6, cpu = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - c) / 1e6
+        return (r, String(format: "%.0f/%.0f ms", wall, cpu))
     }
 }
 

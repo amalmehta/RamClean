@@ -31,7 +31,7 @@ RamClean/
 │   ├── Package.swift
 │   ├── Sources/RamCleanCore/
 │   │   ├── ProcessSampler.swift  Per-process memory, CPU and terminal info (libproc)
-│   │   ├── SystemSampler.swift   Memory, pressure, swap, CPU, disk
+│   │   ├── SystemSampler.swift   Memory, pressure, swap, CPU, disk (the costly free-space figure every 5 min)
 │   │   ├── ActiveWork.swift      Busy check: builds, Claude Code, audio, sleep assertions
 │   │   ├── AudioActivity.swift   Which processes are playing audio
 │   │   ├── AppGrouper.swift      Helpers → apps; terminal work → hosting app

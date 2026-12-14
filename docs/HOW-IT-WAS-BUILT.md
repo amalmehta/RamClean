@@ -148,7 +148,7 @@ The result is clipped to 0.01 to 0.99. Lives in `RamCleanCore/Sources/RamCleanCo
 
 $$w = \min\!\left(0.85,\ \frac{n}{40}\right),\qquad \text{score} = w\,p_{\text{model}} + (1-w)\,h$$
 
-Lives in `RamCleanCore/Sources/RamCleanCore/DeadweightModel.swift` (`score`, `train`).
+Scoring lives in `RamCleanCore/Sources/RamCleanCore/DeadweightModel.swift` (`score`); training in `RamCleanCore/Sources/RamCleanTraining/Trainer.swift`, run by the RamClean Trainer helper so Create ML's memory and threads leave with that process.
 
 **FNV-1a digest for model reuse.** FNV-1a is a simple hash: for each byte, XOR it in, then multiply by a fixed prime. RamClean hashes all training answers (as sorted-key JSON) and saves the hash next to the compiled model. At launch, if the hash still matches, it loads the saved model instead of spending a second or more retraining. Lives in `RamCleanCore/Sources/RamCleanCore/DeadweightModel.swift` (`digest`, `restoreSaved`).
 
@@ -184,7 +184,7 @@ The input: Google Chrome has sat in the background for three hours, using 2 GB, 
 10. **You tap Quit.** `Notifier.userNotificationCenter(_:didReceive:)` calls `AppModel.handle(.quit)`, which calls `AppModel.quit`. That checks for unsaved windows through Accessibility (`hasUnsavedDocuments` reads `kAXEditedAttribute`) and asks first if there are any. Then it calls `terminate()` on each Chrome instance.
 11. **Record the answer.** In the same task, `KillLedger.recordKill` starts the 30-minute follow-up. `AppModel.record` adds a `deadweight` example to `training.jsonl` via `DeadweightModel.add`. `HabitStore.recordDecision(.quitBySuggestion)` updates Chrome's answer history. `watchQuit` offers Force Quit if Chrome stops answering for 3 seconds in a row, or is still running after 10 seconds.
 12. **Chrome exits.** The workspace terminate observer in `observeWorkspace` calls `KillLedger.noteTerminated`, then `announceQuit`, which sends "Quit Google Chrome" with the memory freed and a Relaunch button (`Notifier.quitDone`).
-13. **Retrain.** `scheduleRetrain` waits 15 seconds, then `retrain` runs `DeadweightModel.train` on a background queue. If training succeeds, the compiled model is saved with its FNV-1a digest.
+13. **Retrain.** `scheduleRetrain` waits 15 seconds, then `retrain` calls `DeadweightModel.train(helper:)` on a background queue. That starts RamClean Trainer (`Contents/MacOS/RamClean Trainer`), which fits the model, saves it compiled with its FNV-1a digest and exits; RamClean then loads it with `reload`.
 14. **The 30 minutes close.** If you reopen Chrome in time, `AppModel.launched` gets `.relaunched` from `KillLedger.noteLaunch`. `resolve` then logs a regret and calls `DeadweightModel.relabelLatest(... to: .keep)`, so the model learns you wanted it. If you don't, `KillLedger.expire` on a later check returns `.stayedClosed`, which confirms the `deadweight` label. If Chrome never quit, the outcome is `.neverQuit` and `DeadweightModel.removeLatest` takes the answer back.
 
 ## Where this came from

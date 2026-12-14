@@ -24,3 +24,7 @@ The prompts that shaped RamClean, word for word, per session. Earlier sessions w
    → Stats worked out once per app per check, power assertions read with `IOPMCopyAssertionsByProcess` instead of `pmset`, `habits.json` saved every 5 minutes plus on answers, quit and sleep. Tests, docs.
 4. "commit and push it, open a PR"
    → Committed on its own branch stacked on PR #9, pushed, opened a PR.
+5. "merge #9 then #10"
+   → Merged #9, pointed #10 at main, merged #10. Measured the new build: 2.5% → 1.8% of a core (posted on #10), and a sample showed Create ML left 19 threads after training.
+6. "Build 4 and 5"
+   → Measured before building: linking Create ML costs ~0.8 MB; training leaves ~10 MB and 19 threads; three disk scans leave ~19 MB, ~13 MB of it returnable. One question (training in a helper and returning pages after scans, picked). Led to RamClean Trainer, the RamCleanTraining library, `MemoryFootprint`, native-only `build.sh` with `--universal`, release signing for the helper, tests and docs.

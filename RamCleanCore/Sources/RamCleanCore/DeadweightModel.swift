@@ -1,5 +1,4 @@
 import CoreML
-import CreateML
 import Foundation
 
 public enum Label: String, Codable, Sendable {
@@ -36,6 +35,10 @@ public struct ModelStatus: Codable, Equatable, Sendable {
 /// Until there are enough answers of both kinds it stays untrained and RamClean
 /// relies on `HeuristicScorer`; afterwards the two are blended, leaning on the
 /// model more as answers accumulate.
+///
+/// This type keeps the answers, scores with Core ML and loads the saved model. Training itself
+/// (Create ML) lives in `RamCleanTraining` and runs in the RamClean Trainer helper, so Create ML's
+/// memory and worker threads leave with that process instead of staying in RamClean.
 public final class DeadweightModel {
     public static let minExamples = 8
     public static let minPerClass = 3
@@ -47,6 +50,7 @@ public final class DeadweightModel {
     private var knownIDs: Set<String> = []
     /// Stand-in for apps the model has never seen an answer about.
     static let otherApp = "_other"
+    private let directory: URL
     private let fileURL: URL
     /// The last trained model, compiled, and what it was trained on, so a launch with no new
     /// answers loads it instead of spending a second or more retraining.
@@ -65,6 +69,7 @@ public final class DeadweightModel {
 
     public init(directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        self.directory = directory
         fileURL = directory.appendingPathComponent("training.jsonl")
         compiledURL = directory.appendingPathComponent("model.mlmodelc", isDirectory: true)
         savedInfoURL = directory.appendingPathComponent("model.json")
@@ -72,16 +77,26 @@ public final class DeadweightModel {
             examples = data.split(separator: 0x0A).compactMap { try? HabitStore.decoder.decode(TrainingExample.self, from: Data($0)) }
         }
         refreshCounts()
-        restoreSaved()
+        restoredFromDisk = reload()
     }
 
-    private func restoreSaved() {
+    /// Loads the saved model if it was trained on exactly the answers there are now. False when
+    /// there's none, or answers came in since (the current model stays until the next training).
+    @discardableResult
+    public func reload() -> Bool {
+        let rows = snapshot()
         guard let data = try? Data(contentsOf: savedInfoURL),
               let saved = try? HabitStore.decoder.decode(SavedModel.self, from: data),
-              saved.digest == Self.digest(examples),
-              let m = try? MLModel(contentsOf: compiledURL) else { return }
+              saved.digest == Self.digest(rows),
+              let m = try? MLModel(contentsOf: compiledURL) else { return false }
         setStatus(saved.status, model: m, output: saved.output, known: Set(saved.known))
-        restoredFromDisk = true
+        return true
+    }
+
+    /// The answers as they are now, safe to read from any thread.
+    public func snapshot() -> [TrainingExample] {
+        lock.lock(); defer { lock.unlock() }
+        return examples
     }
 
     /// A fingerprint of the answers (FNV-1a over their sorted-key JSON), stable across launches.
@@ -97,17 +112,16 @@ public final class DeadweightModel {
         return h
     }
 
-    /// Writes the model compiled, with what it was trained on. Failing to save only means the
-    /// next launch retrains.
-    private func save(_ classifier: MLBoostedTreeClassifier, rows: [TrainingExample], status: ModelStatus, output: String) {
+    /// Saves a freshly trained model (compiled, at `compiled`, which is moved) with what it was
+    /// trained on, for `reload`. The trainer calls this; false if it couldn't be saved.
+    @discardableResult
+    public func saveTrained(compiled: URL, rows: [TrainingExample], status: ModelStatus, output: String) -> Bool {
         let fm = FileManager.default
-        let source = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mlmodel")
-        defer { try? fm.removeItem(at: source) }
-        guard (try? classifier.write(to: source)) != nil, let compiled = try? MLModel.compileModel(at: source) else { return }
         try? fm.removeItem(at: compiledURL)
-        guard (try? fm.moveItem(at: compiled, to: compiledURL)) != nil else { return }
+        guard (try? fm.moveItem(at: compiled, to: compiledURL)) != nil else { return false }
         let info = SavedModel(digest: Self.digest(rows), status: status, output: output, known: Array(Set(rows.map(\.features.bundleID))))
-        if let data = try? HabitStore.encoder.encode(info) { try? data.write(to: savedInfoURL, options: .atomic) }
+        guard let data = try? HabitStore.encoder.encode(info), (try? data.write(to: savedInfoURL, options: .atomic)) != nil else { return false }
+        return true
     }
 
     /// Appends one line to training.jsonl rather than rewriting the whole file.
@@ -176,38 +190,61 @@ public final class DeadweightModel {
         status = ModelStatus()
     }
 
-    /// Trains synchronously; call off the main thread.
-    @discardableResult
-    public func train() -> ModelStatus {
-        lock.lock()
-        let rows = examples
-        lock.unlock()
-
+    /// The status to use when there aren't enough answers to train on yet (and sets it), or nil
+    /// when there are.
+    public func notEnoughAnswers(_ rows: [TrainingExample]) -> ModelStatus? {
         var s = ModelStatus()
         s.examples = rows.count
         s.deadweightExamples = rows.filter { $0.label == .deadweight }.count
         s.keepExamples = rows.count - s.deadweightExamples
-        guard rows.count >= Self.minExamples, s.deadweightExamples >= Self.minPerClass, s.keepExamples >= Self.minPerClass else {
-            s.message = "Needs \(Self.minExamples)+ answers with at least \(Self.minPerClass) quits and \(Self.minPerClass) keeps — using rules of thumb"
-            setStatus(s, model: nil, output: nil)
-            return s
-        }
-        do {
-            let classifier = try Self.fit(rows)
-            let mlModel = classifier.model
-            let output = mlModel.modelDescription.predictedProbabilitiesName
-                ?? mlModel.modelDescription.outputDescriptionsByName.first { $0.value.type == .dictionary }?.key
-            s.isTrained = true
-            s.trainedAt = Date()
-            s.modelWeight = min(0.85, Double(rows.count) / 40)
-            s.message = "Trained on \(rows.count) answers"
-            setStatus(s, model: mlModel, output: output, known: Set(rows.map(\.features.bundleID)))
-            if let output { save(classifier, rows: rows, status: s, output: output) }
-        } catch {
-            s.message = "Training failed: \(error.localizedDescription)"
-            setStatus(s, model: nil, output: nil)
-        }
+        guard rows.count < Self.minExamples || s.deadweightExamples < Self.minPerClass || s.keepExamples < Self.minPerClass else { return nil }
+        s.message = "Needs \(Self.minExamples)+ answers with at least \(Self.minPerClass) quits and \(Self.minPerClass) keeps — using rules of thumb"
+        setStatus(s, model: nil, output: nil)
         return s
+    }
+
+    /// Marks training as failed, keeping the answer counts; scoring falls back to rules of thumb.
+    @discardableResult
+    public func failed(_ message: String) -> ModelStatus {
+        var s = ModelStatus()
+        s.message = message
+        setStatus(s, model: nil, output: nil)
+        lock.lock(); defer { lock.unlock() }
+        refreshCounts()
+        return status
+    }
+
+    private let training = NSLock()
+
+    /// Trains in the RamClean Trainer helper (`helper`, the executable) and loads what it saved,
+    /// so Create ML never runs inside RamClean. Waits for it; call off the main thread. With too
+    /// few answers it doesn't start the helper at all.
+    @discardableResult
+    public func train(helper: URL?, timeout: TimeInterval = 300) -> ModelStatus {
+        training.lock(); defer { training.unlock() }
+        if let s = notEnoughAnswers(snapshot()) { return s }
+        guard let helper else { return failed("RamClean Trainer is missing from the app, so it can't learn yet — using rules of thumb") }
+        let task = Process()
+        task.executableURL = helper
+        task.arguments = [directory.path]
+        task.standardOutput = FileHandle.nullDevice
+        let errors = Pipe()
+        task.standardError = errors
+        let done = DispatchSemaphore(value: 0)
+        task.terminationHandler = { _ in done.signal() }
+        do { try task.run() } catch { return failed("Couldn't start RamClean Trainer: \(error.localizedDescription)") }
+        if done.wait(timeout: .now() + timeout) == .timedOut {
+            task.terminate()
+            return failed("Training took over \(Int(timeout / 60)) minutes and was stopped — using rules of thumb")
+        }
+        if reload() { return status }
+        if task.terminationStatus != 0 {
+            let why = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return failed("Training failed: " + (why.isEmpty ? "RamClean Trainer exited with code \(task.terminationStatus)" : why))
+        }
+        // Answers came in while it trained: keep the current model; the next training picks them up.
+        return status
     }
 
     /// The model's probability that this app is deadweight, or nil when untrained.
@@ -235,34 +272,14 @@ public final class DeadweightModel {
 
     // MARK: - Private
 
-    private static func table(_ rows: [TrainingExample]) throws -> MLDataTable {
-        var cols: [String: MLDataValueConvertible] = [:]
-        for key in FeatureVector.numericKeys { cols[key] = rows.map { $0.features.numericValues[key] ?? 0 } }
-        cols["bundleID"] = rows.map(\.features.bundleID)
-        cols["label"] = rows.map(\.label.rawValue)
-        return try MLDataTable(dictionary: cols)
-    }
-
-    private static func generalized(_ e: TrainingExample, known: Set<String>) -> TrainingExample {
-        guard !known.contains(e.features.bundleID) else { return e }
-        var copy = e
-        copy.features.bundleID = otherApp
-        return copy
-    }
-
-    /// Every answer is also added once as "_other", so the model learns a general
-    /// pattern it can apply to apps you haven't answered about yet.
-    private static func fit(_ rows: [TrainingExample]) throws -> MLBoostedTreeClassifier {
-        let rows = rows + rows.map { generalized($0, known: []) }
-        var params = MLBoostedTreeClassifier.ModelParameters()
-        params.validation = .none
-        params.maxDepth = 4
-        params.maxIterations = 40
-        params.minChildWeight = 0.1
-        params.randomSeed = 42
-        return try MLBoostedTreeClassifier(
-            trainingData: try table(rows), targetColumn: "label",
-            featureColumns: FeatureVector.numericKeys + ["bundleID"], parameters: params)
+    /// Every answer is also trained on once as "_other", so the model learns a general pattern
+    /// it can apply to apps you haven't answered about yet.
+    public static func withGeneralized(_ rows: [TrainingExample]) -> [TrainingExample] {
+        rows + rows.map { e in
+            var copy = e
+            copy.features.bundleID = otherApp
+            return copy
+        }
     }
 
     private func setStatus(_ s: ModelStatus, model m: MLModel?, output: String?, known: Set<String> = []) {

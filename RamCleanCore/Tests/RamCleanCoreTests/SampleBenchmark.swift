@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import RamCleanCore
+import RamCleanTraining
 
 /// Times one round of the sampling RamClean does on every check.
 /// Opt-in: RAMCLEAN_BENCH=1 swift test --filter SampleBenchmark
@@ -34,7 +35,7 @@ final class AssessBenchmark: XCTestCase {
             try? fm.copyItem(at: real.appendingPathComponent(f), to: dir.appendingPathComponent(f))
         }
         let model = DeadweightModel(directory: dir), store = HabitStore(directory: dir)
-        try XCTSkipUnless(model.train().isTrained, "needs a trained model")
+        try XCTSkipUnless(Trainer.train(model).isTrained, "needs a trained model")
         let running = NSWorkspace.shared.runningApplications.map {
             RunningAppInfo(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier, name: $0.localizedName ?? "",
                            bundlePath: $0.bundleURL?.path, isRegular: $0.activationPolicy == .regular)

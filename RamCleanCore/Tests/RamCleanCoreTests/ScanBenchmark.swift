@@ -30,5 +30,28 @@ final class ScanBenchmark: XCTestCase {
                          label, Date().timeIntervalSince(t0), firstCache ?? -1, lastCache, report.items.count))
         }
     }
-}
 
+    /// How much memory a real scan leaves behind once its results are dropped, and how much of
+    /// that macOS gets back when malloc is asked to return free pages.
+    /// Opt-in: RAMCLEAN_BENCH=1 swift test --filter ScanBenchmark/testScanMemoryResidue
+    func testScanMemoryResidue() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["RAMCLEAN_BENCH"] == "1")
+        func mb() -> Double { Double(MemoryFootprint.current() ?? 0) / 1_048_576 }
+        let before = mb()
+        var peak = 0.0
+        for round in 1...3 {
+            autoreleasepool {
+                var scanner = DiskScanner()
+                scanner.sizeCache = SizeCache(); scanner.scanMemory = ScanMemory()
+                let report = scanner.scan(progress: { _, _ in })
+                peak = max(peak, mb())
+                print(String(format: "BENCH scan %d: %d items, footprint %.0f MB", round, report.items.count, mb()))
+            }
+            print(String(format: "BENCH after scan %d dropped: %.0f MB", round, mb()))
+        }
+        let kept = mb()
+        MemoryFootprint.returnFreePages()
+        print(String(format: "BENCH before %.0f MB, peak %.0f MB, after scans %.0f MB, after returning free pages %.0f MB",
+                     before, peak, kept, mb()))
+    }
+}

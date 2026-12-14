@@ -741,11 +741,14 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Trains in the RamClean Trainer helper bundled next to RamClean's own executable, then loads
+    /// the model it saved. Create ML never runs in RamClean, so its memory and threads don't stay.
     func retrain(qos: DispatchQoS.QoSClass = .utility) {
         isTraining = true
         let model = model
+        let helper = Bundle.main.url(forAuxiliaryExecutable: "RamClean Trainer")
         DispatchQueue.global(qos: qos).async {
-            let status = model.train()
+            let status = model.train(helper: helper)
             DispatchQueue.main.async {
                 self.modelStatus = status
                 self.isTraining = false
@@ -924,6 +927,9 @@ final class AppModel: ObservableObject {
                     self.diskAlertWaitingForScan = false
                     self.sendAlert(AlertRecommender.disk(s, report))
                 }
+                // A scan's working memory is freed now, but malloc would keep the pages: each scan
+                // left ~5–13 MB on RamClean's footprint until they're handed back (2026-12-07).
+                DispatchQueue.global(qos: .background).async { MemoryFootprint.returnFreePages() }
             }
         }
     }

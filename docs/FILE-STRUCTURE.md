@@ -30,14 +30,15 @@ RamClean/
 ├── RamCleanCore/                 All the logic, as a Swift package (swift test)
 │   ├── Package.swift
 │   ├── Sources/RamCleanCore/
-│   │   ├── ProcessSampler.swift  Per-process memory, CPU and terminal info (libproc)
+│   │   ├── ProcessSampler.swift  Per-process memory, CPU and terminal info (libproc); paths reused between checks
 │   │   ├── SystemSampler.swift   Memory, pressure, swap, CPU, disk (the costly free-space figure every 5 min)
+│   │   ├── CheckSchedule.swift   How often to check (relaxed while away), timer tolerance, hourly memory relief
 │   │   ├── ActiveWork.swift      Busy check: builds, Claude Code, audio, sleep assertions
 │   │   ├── AudioActivity.swift   Which processes are playing audio
 │   │   ├── AppGrouper.swift      Helpers → apps; terminal work → hosting app
 │   │   ├── Preferences.swift     Every setting and its default
 │   │   ├── HabitStore.swift      Habit log and activity diary
-│   │   ├── MemoryFootprint.swift RamClean's own memory, and handing free pages back after a scan
+│   │   ├── MemoryFootprint.swift RamClean's own memory, and handing free pages back to macOS
 │   │   ├── Features.swift        Model features and the rule-of-thumb score
 │   │   ├── Protection.swift      Never-suggest rules
 │   │   ├── DeadweightModel.swift Training answers, the saved model, scoring and blending (Core ML); starts RamClean Trainer

@@ -105,9 +105,17 @@ final class AppModel: ObservableObject {
     private static let lastForecastKey = "RamCleanLastDiskForecastAlert"
     /// Reading every process, the system numbers and Core Audio takes 50–150 ms per check
     /// (nearly a second the first time), so it happens here rather than on the main thread.
-    private let samplingQueue = DispatchQueue(label: "com.amalmehta.RamClean.sampling", qos: .utility)
+    /// Background priority: it's work you never wait on, so macOS may run it on efficiency
+    /// cores (Apple silicon) and behind anything you're doing. A check that's still running
+    /// when the next is due is skipped, so a busy Mac only makes checks later, never pile up.
+    private let samplingQueue = DispatchQueue(label: "com.amalmehta.RamClean.sampling", qos: .background)
     private var sampling = false
     private var timer: Timer?
+    /// Screen locked, display asleep, or another user switched in: checks relax to once a minute.
+    private var screenLocked = false, screensAsleep = false, sessionInactive = false
+    private var away: Bool { screenLocked || screensAsleep || sessionInactive }
+    private var relief = ReliefSchedule(start: Date())
+    private var pressureSource: DispatchSourceMemoryPressure?
     private var frontmost: (key: String, name: String)?
     /// When each app was in front lately, so quitting one you weren't using teaches the model.
     private var foreground = ForegroundLog()
@@ -165,6 +173,8 @@ final class AppModel: ObservableObject {
         notifier.onAction = { [weak self] action, info in self?.handle(action, info: info) }
         notifier.setUp()
         observeWorkspace()
+        observePresence()
+        watchMemoryPressure()
         if let app = NSWorkspace.shared.frontmostApplication {
             frontmost = (Self.key(app), Self.name(app))
             foreground.activated(Self.key(app), at: Date())
@@ -178,14 +188,51 @@ final class AppModel: ObservableObject {
         })
     }
 
-    /// In Low Power Mode, checks at most once a minute to save battery.
+    /// In Low Power Mode or while you're away, checks at most once a minute. The timer has 10%
+    /// tolerance so macOS can fire it together with other wake-ups (`CheckSchedule`).
     private func scheduleTimer() {
         timer?.invalidate()
-        var interval = max(5, prefs.checkInterval)
-        if ProcessInfo.processInfo.isLowPowerModeEnabled { interval = max(60, interval) }
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        let schedule = CheckSchedule(every: prefs.checkInterval, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, away: away)
+        let t = Timer(timeInterval: schedule.interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
+        t.tolerance = schedule.tolerance
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    /// Follows whether anyone is at the Mac. Coming back reschedules and checks at once, so
+    /// what you see is fresh.
+    private func observePresence() {
+        func on(_ center: NotificationCenter, _ name: Notification.Name, _ change: @escaping @MainActor (AppModel) -> Void) {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let wasAway = self.away
+                    change(self)
+                    guard self.away != wasAway else { return }
+                    self.scheduleTimer()
+                    if !self.away { self.tick() }
+                }
+            })
+        }
+        let ws = NSWorkspace.shared.notificationCenter, dist = DistributedNotificationCenter.default()
+        on(ws, NSWorkspace.screensDidSleepNotification) { $0.screensAsleep = true }
+        on(ws, NSWorkspace.screensDidWakeNotification) { $0.screensAsleep = false }
+        on(ws, NSWorkspace.sessionDidResignActiveNotification) { $0.sessionInactive = true }
+        on(ws, NSWorkspace.sessionDidBecomeActiveNotification) { $0.sessionInactive = false }
+        on(dist, Notification.Name("com.apple.screenIsLocked")) { $0.screenLocked = true }
+        on(dist, Notification.Name("com.apple.screenIsUnlocked")) { $0.screenLocked = false }
+    }
+
+    /// When macOS says memory is short, hand RamClean's free pages back straight away: a memory
+    /// cleaner shouldn't sit on memory it isn't using. (macOS's malloc may already do some of
+    /// this itself on a warning; doing it again is cheap and harmless.)
+    private func watchMemoryPressure() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
+        source.setEventHandler { MemoryFootprint.returnFreePages() }
+        source.activate()
+        pressureSource = source
     }
 
     // MARK: - Sampling
@@ -246,6 +293,7 @@ final class AppModel: ObservableObject {
         habits = habitStore.habits.values.sorted { daily[$0.key, default: 0] > daily[$1.key, default: 0] }
         for (r, outcome) in kills.expire(now: now) { resolve(r, outcome, at: now) }
         habitStore.saveIfDue(now: now)
+        if relief.due(now: now) { DispatchQueue.global(qos: .background).async { MemoryFootprint.returnFreePages() } }
 
         if pausedUntil.map({ $0 <= now }) ?? false { resumeNotifications() }
         guard !notificationsPaused else { return }

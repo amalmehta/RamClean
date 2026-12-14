@@ -552,6 +552,12 @@ Asked and answered (2026-10-07):
   in Settings). Build folders stay every 6 h. Saved settings still at the old 2 h move to 1 h
   once; the clean stays opt-in (it was off on the owner's Mac). Picked from the owner's own
   answers: quits regretted ~1 in 3 at 20–45 min idle, 2 of 27 at 60–120 min.
+- (2026-12-14) "Even more efficient" means RamClean's own memory and CPU, not when it
+  notifies (that would change behaviour, and would need checking against the habit log).
+  Built: hand free memory back hourly and on macOS memory-pressure warnings, reuse process
+  paths between checks, 10% timer tolerance and background-priority sampling, and once-a-minute
+  checks while the screen is locked or the display asleep. Found while measuring: the free-disk
+  figure cost ~22 ms of CPU per check, so it's read every 5 minutes (its own commit).
 
 Decided without asking:
 - Menu bar item + regular Dock app (so ⌘, and the window behave normally), macOS 14+.
@@ -619,3 +625,4 @@ CHANGELOG:
 - 2026-12-07 — lighter on your Mac: each check works out every app's 14-day stats once instead of inside the sort (that sort was about 85% of RamClean's own CPU, ~2.5% of a core); power assertions come straight from the power manager instead of starting pmset every 15 s; habits.json is written every 5 minutes, after answers, and on quit and sleep, instead of about every 30 s
 - 2026-12-07 — training runs in a small helper (RamClean Trainer) that exits when done, so Create ML's ~10 MB and 19 threads (one waking every 100 ms) no longer stay in RamClean; free memory is handed back after each disk scan (a scan left up to ~13 MB); a fresh build uses 47 MB, was 67 MB; build.sh builds for this Mac's chip only (incremental 49 s, was 83 s), --universal for both
 - 2026-12-14 — the free-disk figure (what Finder shows, ~22 ms of CPU to ask) is read every 5 minutes and followed in between by plain free space (under 0.1 ms), so each check's system reading drops from ~25 ms of CPU to ~0
+- 2026-12-14 — RamClean hands its free memory back to macOS hourly and on memory-pressure warnings (a 7-day-old copy sat at 133 MB with 51 MB in use); process paths are reused between checks; the check timer has 10% tolerance and samples at background priority; checks drop to once a minute while the screen is locked or the display asleep. Measured fresh against the previous build: 71 → 63 MB, 12 → 6 threads, CPU about the same (2.8% → 2.6% of a core with the window open, within noise)

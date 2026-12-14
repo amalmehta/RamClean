@@ -26,9 +26,24 @@ public struct ProcessSnapshot: Sendable, Equatable {
 /// Reads every process this user can see through libproc. Processes owned by other
 /// users (root daemons) can't be read without privileges and are skipped; they
 /// can't be quit by RamClean anyway.
+///
+/// A process's path and name don't change while it runs, so they're read once and reused on
+/// later checks (by pid, start time and kernel name, which `exec` changes). Of about 1,100
+/// processes only the few started since the last check cost a path lookup and new strings.
 public final class ProcessSampler {
-    private struct CPUMark { let start: UInt64; let cpuNs: UInt64 }
-    private var lastCPU: [Int32: CPUMark] = [:]
+    private struct Known {
+        let start: UInt64
+        let rawName: RawName
+        let name: String
+        let path: String
+        let cpuNs: UInt64
+    }
+    /// `pbi_name` (32 bytes) then `pbi_comm` (16) as they came from the kernel, to notice an
+    /// `exec` under the same pid: a shell that runs `exec claude` keeps its pid and start time.
+    private typealias RawName = (UInt64, UInt64, UInt64, UInt64, UInt64, UInt64)
+    private var known: [Int32: Known] = [:]
+    /// Path lookups on the last check (for tests and benchmarks).
+    public private(set) var pathLookups = 0
     private var lastSampleNs: UInt64 = 0
     private let numer: UInt64
     private let denom: UInt64
@@ -54,7 +69,9 @@ public final class ProcessSampler {
         guard count > 0 else { return [] }
 
         var result: [ProcessSnapshot] = []
-        var marks: [Int32: CPUMark] = [:]
+        var marks: [Int32: Known] = [:]
+        marks.reserveCapacity(Int(count))
+        var lookups = 0
         result.reserveCapacity(Int(count))
         let bsdSize = Int32(MemoryLayout<proc_bsdinfo>.size)
         var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
@@ -71,20 +88,31 @@ public final class ProcessSampler {
             }
             guard rc == 0 else { continue }
 
-            let plen = proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count))
-            let path = plen > 0 ? String(cString: pathBuf) : ""
-            var name = Self.string(from: &bsd.pbi_name)
-            if name.isEmpty { name = Self.string(from: &bsd.pbi_comm) }
+            let rawName = Self.rawName(&bsd)
+            let prev = known[pid]
+            let start = UInt64(bsd.pbi_start_tvsec) &* 1_000_000 &+ UInt64(bsd.pbi_start_tvusec)
+            let same = prev.map { $0.start == start && Self.equal($0.rawName, rawName) } ?? false
+            let name: String, path: String
+            if same, let prev {
+                name = prev.name; path = prev.path
+            } else {
+                lookups += 1
+                let plen = proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count))
+                path = plen > 0 ? String(cString: pathBuf) : ""
+                var n = Self.string(from: &bsd.pbi_name)
+                if n.isEmpty { n = Self.string(from: &bsd.pbi_comm) }
+                name = n
+            }
 
             let cpuNs = (ru.ri_user_time + ru.ri_system_time) * numer / denom
             var cpuPercent = 0.0
-            if elapsed > 0, let prev = lastCPU[pid], prev.start == bsd.pbi_start_tvsec, cpuNs >= prev.cpuNs {
+            if elapsed > 0, let prev, prev.start == start, cpuNs >= prev.cpuNs {
                 cpuPercent = Double(cpuNs - prev.cpuNs) / Double(elapsed) * 100
             } else if elapsed > 0 {
                 let age = wallNow - (Double(bsd.pbi_start_tvsec) + Double(bsd.pbi_start_tvusec) / 1_000_000)
                 if age >= 0.5, age <= Double(elapsed) / 1e9 + 1 { cpuPercent = Double(cpuNs) / 1e9 / age * 100 }
             }
-            marks[pid] = CPUMark(start: bsd.pbi_start_tvsec, cpuNs: cpuNs)
+            marks[pid] = Known(start: start, rawName: rawName, name: name, path: path, cpuNs: cpuNs)
 
             result.append(ProcessSnapshot(
                 pid: pid, ppid: Int32(bsd.pbi_ppid), uid: bsd.pbi_uid, name: name, path: path,
@@ -92,8 +120,22 @@ public final class ProcessSampler {
                 hasTTY: (bsd.pbi_flags & 0x2) != 0 // PROC_FLAG_CONTROLT
             ))
         }
-        lastCPU = marks
+        known = marks
+        pathLookups = lookups
         return result
+    }
+
+    private static func rawName(_ bsd: inout proc_bsdinfo) -> RawName {
+        var r: RawName = (0, 0, 0, 0, 0, 0)
+        withUnsafeMutableBytes(of: &r) { dst in
+            withUnsafeBytes(of: &bsd.pbi_name) { dst.baseAddress!.copyMemory(from: $0.baseAddress!, byteCount: min($0.count, 32)) }
+            withUnsafeBytes(of: &bsd.pbi_comm) { (dst.baseAddress! + 32).copyMemory(from: $0.baseAddress!, byteCount: min($0.count, 16)) }
+        }
+        return r
+    }
+
+    private static func equal(_ a: RawName, _ b: RawName) -> Bool {
+        a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3 && a.4 == b.4 && a.5 == b.5
     }
 
     private static func string<T>(from tuple: inout T) -> String {

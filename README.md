@@ -8,7 +8,7 @@ A Mac menu bar app that spots apps eating memory you aren't using, asks before q
 
 ```mermaid
 flowchart LR
-    A[Every 15 s: sample processes, memory, CPU, disk, audio] --> B[Group helpers under their app]
+    A[Every 15 s, once a minute when you're away:<br/>sample processes, memory, CPU, disk, audio] --> B[Group helpers under their app]
     B --> C{Protected?<br/>in front · playing audio ·<br/>terminal running claude ·<br/>busy work tool · always keep}
     C -- yes --> K[Leave it alone]
     C -- no --> D[Deadweight score<br/>rules of thumb + Create ML model]

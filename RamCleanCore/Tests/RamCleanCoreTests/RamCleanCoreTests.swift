@@ -1,5 +1,6 @@
 import XCTest
 @testable import RamCleanCore
+import RamCleanTraining
 
 final class GroupingTests: XCTestCase {
     func testBundlePathUsesOutermostApp() {
@@ -155,7 +156,7 @@ final class HabitAndScoreTests: XCTestCase {
 
     func testModelStaysUntrainedUntilEnoughAnswersThenLearns() {
         let model = DeadweightModel(directory: dir)
-        XCTAssertEqual(model.train().isTrained, false)
+        XCTAssertEqual(Trainer.train(model).isTrained, false)
         XCTAssertNil(model.probability(f(idle: 600, avg: 1, days: 1)))
 
         // You quit idle, rarely used apps and keep the ones you use daily.
@@ -163,7 +164,7 @@ final class HabitAndScoreTests: XCTestCase {
             model.add(TrainingExample(date: Date(), features: f(idle: 300 + Double(i * 40), avg: Double(i % 3), days: 1, id: "dead\(i % 4)"), label: .deadweight, source: "test"))
             model.add(TrainingExample(date: Date(), features: f(idle: 200 + Double(i * 40), avg: 60 + Double(i), days: 10 + Double(i % 4), id: "keep\(i % 4)"), label: .keep, source: "test"))
         }
-        let status = model.train()
+        let status = Trainer.train(model)
         XCTAssertTrue(status.isTrained, status.message)
         XCTAssertEqual(status.examples, 30)
         let pDead = model.probability(f(idle: 500, avg: 1, days: 1, id: "dead1"))!
@@ -192,6 +193,35 @@ final class HabitAndScoreTests: XCTestCase {
         XCTAssertEqual(DeadweightModel(directory: dir).examples.count, 29)
         // ...but once the answers change, the saved model no longer matches and isn't used.
         XCTAssertFalse(DeadweightModel(directory: dir).restoredFromDisk)
+    }
+
+    /// RamClean trains through the RamClean Trainer helper, so Create ML never loads into the app.
+    func testTrainingRunsInTheHelperAndTheAppLoadsItsModel() throws {
+        let helper = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("RamCleanTrainer")
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: helper.path), "helper not built at \(helper.path)")
+        let model = DeadweightModel(directory: dir)
+        // Too few answers: the helper isn't started at all.
+        model.add(TrainingExample(date: Date(), features: f(idle: 300, avg: 1, days: 1, id: "a"), label: .deadweight, source: "test"))
+        XCTAssertFalse(model.train(helper: helper).isTrained)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("model.json").path))
+        for i in 0..<10 {
+            model.add(TrainingExample(date: Date(), features: f(idle: 300 + Double(i * 40), avg: 1, days: 1, id: "dead\(i % 3)"), label: .deadweight, source: "test"))
+            model.add(TrainingExample(date: Date(), features: f(idle: 100, avg: 60 + Double(i), days: 10, id: "keep\(i % 3)"), label: .keep, source: "test"))
+        }
+        let status = model.train(helper: helper)
+        XCTAssertTrue(status.isTrained, status.message)
+        XCTAssertEqual(status.examples, 21)
+        XCTAssertTrue(model.score(f(idle: 500, avg: 1, days: 1, id: "dead1")).usedModel)
+        XCTAssertGreaterThan(model.probability(f(idle: 500, avg: 1, days: 1, id: "dead1"))!,
+                             model.probability(f(idle: 100, avg: 70, days: 10, id: "keep1"))!)
+        // No helper, or one that fails: a plain message, rules of thumb, nothing crashes.
+        let broken = DeadweightModel(directory: dir)
+        broken.add(TrainingExample(date: Date(), features: f(idle: 1, avg: 1, days: 1, id: "new"), label: .keep, source: "test"))
+        let failed = broken.train(helper: URL(fileURLWithPath: "/usr/bin/false"))
+        XCTAssertFalse(failed.isTrained)
+        XCTAssertTrue(failed.message.hasPrefix("Training failed"), failed.message)
+        XCTAssertFalse(broken.score(f(idle: 1, avg: 1, days: 1, id: "new")).usedModel)
+        XCTAssertTrue(DeadweightModel(directory: dir).train(helper: nil).message.contains("missing"))
     }
 
     func testOnlyAppsThatCouldBeSuggestedAskTheModel() {

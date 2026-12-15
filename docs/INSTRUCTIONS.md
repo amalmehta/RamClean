@@ -27,7 +27,7 @@ By default each build is signed ad hoc, which gives it a new identity, so macOS 
 3. Rebuild with `./scripts/build.sh`. It prints "Signing with RamClean Development".
 4. Allow Accessibility for RamClean once more. From then on it stays allowed after rebuilds.
 
-To rebuild and swap in the new copy in one step, use `./scripts/build.sh --run`. It quits any RamClean that's running (including an older copy opened at login) and opens the new build. If the build fails, the script stops and leaves `build/RamClean.app` as it was.
+It builds only for this Mac's chip, which compiles half as much; add `--universal` for a copy that runs on both Apple silicon and Intel (`release.sh` always builds both). To rebuild and swap in the new copy in one step, use `./scripts/build.sh --run`. It quits any RamClean that's running (including an older copy opened at login) and opens the new build. If the build fails, the script stops and leaves `build/RamClean.app` as it was.
 
 To work on it in Xcode instead, run `xcodegen generate` and open `RamClean.xcodeproj`.
 
@@ -49,7 +49,7 @@ To time a real disk scan of your home folder, step by step:
 cd RamCleanCore && RAMCLEAN_BENCH=1 swift test --filter ScanBenchmark
 ```
 
-The 131 tests (3 opt-in benchmarks are skipped) cover automatic cleaning (when it runs, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, Create ML training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
+The 133 tests (4 opt-in benchmarks are skipped) cover automatic cleaning (when it runs, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, Create ML training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
 
 ## Using it
 

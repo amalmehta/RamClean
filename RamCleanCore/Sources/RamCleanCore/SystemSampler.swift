@@ -40,8 +40,33 @@ public struct SystemSnapshot: Sendable, Equatable {
     }
 }
 
+/// Free disk space as Finder and Activity Monitor count it ("available for important usage",
+/// which includes space macOS can purge), without paying for that figure on every check.
+/// Asking for it costs about 22 ms of CPU (2026-12-14, this Intel Mac); plain free space from
+/// `statfs` costs under 0.1 ms. So the costly figure is read every few minutes and, in between,
+/// moved by however much plain free space changed: a download or a Trash empty shows up at once.
+public struct DiskFreeTracker: Sendable {
+    public var refreshInterval: TimeInterval
+    private var anchor: (at: TimeInterval, important: Int64, plain: Int64)?
+
+    public init(refreshInterval: TimeInterval = 300) { self.refreshInterval = refreshInterval }
+
+    /// - Parameters:
+    ///   - plain: free bytes from `statfs`, read every time.
+    ///   - now: seconds on any steady clock.
+    ///   - important: reads the costly figure; called only when it's due (nil if it failed).
+    public mutating func free(plain: Int64, now: TimeInterval, important: () -> Int64?) -> Int64 {
+        if anchor == nil || now - anchor!.at >= refreshInterval || now < anchor!.at {
+            if let value = important() { anchor = (now, value, plain) } else if anchor == nil { return plain }
+        }
+        guard let a = anchor else { return plain }
+        return max(0, a.important + (plain - a.plain))
+    }
+}
+
 public final class SystemSampler {
     private var lastTicks: [UInt32]?
+    private var diskFree = DiskFreeTracker()
 
     public init() {}
 
@@ -75,9 +100,14 @@ public final class SystemSampler {
         sysctlbyname("vm.swapusage", &swap, &size, nil, 0)
 
         var diskTotal: Int64 = 0, diskFree: Int64 = 0
-        if let v = try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey]) {
-            diskTotal = Int64(v.volumeTotalCapacity ?? 0)
-            diskFree = v.volumeAvailableCapacityForImportantUsage ?? 0
+        var fs = statfs()
+        if statfs("/", &fs) == 0 {
+            diskTotal = Int64(fs.f_blocks) * Int64(fs.f_bsize)
+            let plain = Int64(fs.f_bavail) * Int64(fs.f_bsize)
+            diskFree = self.diskFree.free(plain: plain, now: Double(DispatchTime.now().uptimeNanoseconds) / 1e9) {
+                try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+                    .volumeAvailableCapacityForImportantUsage
+            }
         }
 
         return SystemSnapshot(

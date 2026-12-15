@@ -22,6 +22,12 @@ targets:
     dependencies:
       - package: RamCleanCore
       - package: Sparkle
+      # Trains the model in its own process; copied next to RamClean in Contents/MacOS.
+      - target: RamClean Trainer
+        embed: true
+        codeSign: true
+        copy:
+          destination: executables
     info:
       path: App/Info.plist
       properties:
@@ -47,3 +53,21 @@ targets:
         ENABLE_HARDENED_RUNTIME: NO
         GENERATE_INFOPLIST_FILE: NO
         COMBINE_HIDPI_IMAGES: YES
+  # Runs Create ML training for RamClean, then exits, so Create ML's memory and worker threads
+  # never stay in the app. Same source as the package's RamCleanTrainer executable (used by tests).
+  RamClean Trainer:
+    type: tool
+    platform: macOS
+    sources: [RamCleanCore/Sources/RamCleanTrainer]
+    dependencies:
+      - package: RamCleanCore
+        product: RamCleanCore
+      - package: RamCleanCore
+        product: RamCleanTraining
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.amalmehta.RamClean.Trainer
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        ENABLE_HARDENED_RUNTIME: NO
+        SKIP_INSTALL: YES

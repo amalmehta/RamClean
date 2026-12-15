@@ -114,7 +114,7 @@ flowchart TD
     SPOT --> BULK
 ```
 
-**Memory footprint and CPU from time deltas.** A process's *physical footprint* is the memory macOS counts against it, the same "Memory" number Activity Monitor shows. RamClean reads it with `proc_pid_rusage`, along with the total CPU time the process has used. CPU % is how much that CPU time grew since the last sample, divided by the wall-clock time between samples. A process that started since the last sample gets its average over its short life, so a new compile step doesn't read as idle. Lives in `RamCleanCore/Sources/RamCleanCore/ProcessSampler.swift`.
+**Memory footprint and CPU from time deltas.** A process's *physical footprint* is the memory macOS counts against it, the same "Memory" number Activity Monitor shows. RamClean reads it with `proc_pid_rusage`, along with the total CPU time the process has used. CPU % is how much that CPU time grew since the last sample, divided by the wall-clock time between samples. A process that started since the last sample gets its average over its short life, so a new compile step doesn't read as idle. A process's path and name are read once and reused on later checks, as long as its pid, start time and kernel name match (an `exec` changes the name). Lives in `RamCleanCore/Sources/RamCleanCore/ProcessSampler.swift`.
 
 $$\text{cpu\%} = \frac{\Delta t_{\text{cpu}}}{\Delta t_{\text{wall}}} \times 100$$
 
@@ -148,7 +148,7 @@ The result is clipped to 0.01 to 0.99. Lives in `RamCleanCore/Sources/RamCleanCo
 
 $$w = \min\!\left(0.85,\ \frac{n}{40}\right),\qquad \text{score} = w\,p_{\text{model}} + (1-w)\,h$$
 
-Lives in `RamCleanCore/Sources/RamCleanCore/DeadweightModel.swift` (`score`, `train`).
+Scoring lives in `RamCleanCore/Sources/RamCleanCore/DeadweightModel.swift` (`score`); training in `RamCleanCore/Sources/RamCleanTraining/Trainer.swift`, run by the RamClean Trainer helper so Create ML's memory and threads leave with that process.
 
 **FNV-1a digest for model reuse.** FNV-1a is a simple hash: for each byte, XOR it in, then multiply by a fixed prime. RamClean hashes all training answers (as sorted-key JSON) and saves the hash next to the compiled model. At launch, if the hash still matches, it loads the saved model instead of spending a second or more retraining. Lives in `RamCleanCore/Sources/RamCleanCore/DeadweightModel.swift` (`digest`, `restoreSaved`).
 
@@ -172,7 +172,7 @@ The same file spots apps whose memory has at least doubled, and grown by at leas
 
 The input: Google Chrome has sat in the background for three hours, using 2 GB, while memory is 85% full.
 
-1. **The timer fires.** `AppModel.scheduleTimer` (`App/AppModel.swift`) runs `tick` every 15 seconds (`Preferences.checkInterval`), or every 60 seconds in Low Power Mode. `tick` skips the check if the last one is still sampling.
+1. **The timer fires.** `AppModel.scheduleTimer` (`App/AppModel.swift`) runs `tick` every 15 seconds (`Preferences.checkInterval`), or every 60 seconds in Low Power Mode or while you're away (`CheckSchedule`), with 10% tolerance so macOS can fire it alongside other wake-ups. `tick` skips the check if the last one is still sampling.
 2. **Sample off the main thread.** On `samplingQueue`, `tick` calls `SystemSampler.sample` (memory 85%, pressure, disk) and `ProcessSampler.sample` (every Chrome process with its footprint and CPU %).
 3. **Group.** `AppGrouper.group` (`AppGrouper.swift`) folds every "Google Chrome Helper" into one `AppGroup` keyed by `Google Chrome.app`, adding up memory and CPU. Chrome has a Dock icon, so its kind is `.app`.
 4. **Busy check.** `AudioActivity.pidsPlayingAudio` and `PowerAssertions.read` feed `ActiveWorkTracker.update` (`ActiveWork.swift`). Chrome has no build tool, no agent, no audio and no sleep assertion, so it isn't busy.
@@ -184,7 +184,7 @@ The input: Google Chrome has sat in the background for three hours, using 2 GB, 
 10. **You tap Quit.** `Notifier.userNotificationCenter(_:didReceive:)` calls `AppModel.handle(.quit)`, which calls `AppModel.quit`. That checks for unsaved windows through Accessibility (`hasUnsavedDocuments` reads `kAXEditedAttribute`) and asks first if there are any. Then it calls `terminate()` on each Chrome instance.
 11. **Record the answer.** In the same task, `KillLedger.recordKill` starts the 30-minute follow-up. `AppModel.record` adds a `deadweight` example to `training.jsonl` via `DeadweightModel.add`. `HabitStore.recordDecision(.quitBySuggestion)` updates Chrome's answer history. `watchQuit` offers Force Quit if Chrome stops answering for 3 seconds in a row, or is still running after 10 seconds.
 12. **Chrome exits.** The workspace terminate observer in `observeWorkspace` calls `KillLedger.noteTerminated`, then `announceQuit`, which sends "Quit Google Chrome" with the memory freed and a Relaunch button (`Notifier.quitDone`).
-13. **Retrain.** `scheduleRetrain` waits 15 seconds, then `retrain` runs `DeadweightModel.train` on a background queue. If training succeeds, the compiled model is saved with its FNV-1a digest.
+13. **Retrain.** `scheduleRetrain` waits 15 seconds, then `retrain` calls `DeadweightModel.train(helper:)` on a background queue. That starts RamClean Trainer (`Contents/MacOS/RamClean Trainer`), which fits the model, saves it compiled with its FNV-1a digest and exits; RamClean then loads it with `reload`.
 14. **The 30 minutes close.** If you reopen Chrome in time, `AppModel.launched` gets `.relaunched` from `KillLedger.noteLaunch`. `resolve` then logs a regret and calls `DeadweightModel.relabelLatest(... to: .keep)`, so the model learns you wanted it. If you don't, `KillLedger.expire` on a later check returns `.stayedClosed`, which confirms the `deadweight` label. If Chrome never quit, the outcome is `.neverQuit` and `DeadweightModel.removeLatest` takes the answer back.
 
 ## Where this came from

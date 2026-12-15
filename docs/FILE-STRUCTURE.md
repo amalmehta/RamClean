@@ -6,7 +6,7 @@ RamClean/
 ├── RamClean.md                   The project brief, open questions and changelog
 ├── project.yml                   xcodegen spec for the Mac app, Sparkle package and its public key (RamClean.xcodeproj is generated, not committed)
 ├── scripts/
-│   ├── build.sh                  Generate the project, build Release, copy to build/RamClean.app
+│   ├── build.sh                  Generate the project, build Release for this Mac's chip (--universal: both), copy to build/RamClean.app
 │   ├── release.sh                Developer ID sign, notarize, staple and make the DMG you sell (--check: only check the setup)
 │   ├── make-icon.swift           Draws the app icon and writes App/Assets.xcassets (swift scripts/make-icon.swift)
 │   └── make-notification-art.swift Draws the pictures in App/NotificationArt
@@ -30,16 +30,18 @@ RamClean/
 ├── RamCleanCore/                 All the logic, as a Swift package (swift test)
 │   ├── Package.swift
 │   ├── Sources/RamCleanCore/
-│   │   ├── ProcessSampler.swift  Per-process memory, CPU and terminal info (libproc)
-│   │   ├── SystemSampler.swift   Memory, pressure, swap, CPU, disk
+│   │   ├── ProcessSampler.swift  Per-process memory, CPU and terminal info (libproc); paths reused between checks
+│   │   ├── SystemSampler.swift   Memory, pressure, swap, CPU, disk (the costly free-space figure every 5 min)
+│   │   ├── CheckSchedule.swift   How often to check (relaxed while away), timer tolerance, hourly memory relief
 │   │   ├── ActiveWork.swift      Busy check: builds, Claude Code, audio, sleep assertions
 │   │   ├── AudioActivity.swift   Which processes are playing audio
 │   │   ├── AppGrouper.swift      Helpers → apps; terminal work → hosting app
 │   │   ├── Preferences.swift     Every setting and its default
 │   │   ├── HabitStore.swift      Habit log and activity diary
+│   │   ├── MemoryFootprint.swift RamClean's own memory, and handing free pages back to macOS
 │   │   ├── Features.swift        Model features and the rule-of-thumb score
 │   │   ├── Protection.swift      Never-suggest rules
-│   │   ├── DeadweightModel.swift Create ML classifier, training answers, blending
+│   │   ├── DeadweightModel.swift Training answers, the saved model, scoring and blending (Core ML); starts RamClean Trainer
 │   │   ├── Assessor.swift        Verdicts, notification policy, CPU averages
 │   │   ├── QuitReason.swift      The short reason on each quit suggestion
 │   │   ├── DiskScanner.swift     What to clear or move: caches, stale project builds, unused apps, old downloads, large files, Trash
@@ -54,6 +56,10 @@ RamClean/
 │   │       ├── Licensing.swift       Trial clock, licence record, the state shown in the UI
 │   │       ├── LemonSqueezy.swift    License API client (activate, validate, deactivate)
 │   │       └── SecureStore.swift     Keychain, UserDefaults and in-memory stores
+│   ├── Sources/RamCleanTraining/
+│   │   └── Trainer.swift         Create ML training: fits the boosted trees and saves the model (helper and tests only)
+│   ├── Sources/RamCleanTrainer/
+│   │   └── main.swift            RamClean Trainer, the helper RamClean starts to train, then exits
 │   └── Tests/RamCleanCoreTests/
 │       ├── RamCleanCoreTests.swift
 │       ├── LicensingTests.swift  Licensing against a fake HTTP client
@@ -61,7 +67,7 @@ RamClean/
 │       ├── WeeklySummaryTests.swift This Week's sums against Fixtures/week-events.jsonl
 │       ├── HabitStoreSpeedTests.swift Habit log per-check costs: stats from day keys, five-minute save
 │       ├── SampleBenchmark.swift Opt-in timing of a live check (RAMCLEAN_BENCH=1)
-│       └── ScanBenchmark.swift   Opt-in timing of a real disk scan (RAMCLEAN_BENCH=1)
+│       └── ScanBenchmark.swift   Opt-in timing and memory left by a real disk scan (RAMCLEAN_BENCH=1)
 ├── site/                         The product website (static HTML, light and dark, phone-friendly)
 │   ├── index.html                Landing page: screenshots, price, Buy and trial download
 │   ├── privacy.html              What leaves the Mac (licence and update checks only)

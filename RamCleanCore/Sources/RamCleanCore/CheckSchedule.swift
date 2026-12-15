@@ -1,0 +1,39 @@
+import Foundation
+
+/// How often RamClean checks, and how much slack it gives macOS to line the wake-up up with
+/// others. A timer that fires on the dot wakes the CPU on its own; with tolerance, macOS moves
+/// it a little so several wake-ups share one, and the CPU stays idle longer in between (Apple's
+/// energy guide recommends at least 10% of the interval).
+public struct CheckSchedule: Equatable, Sendable {
+    public var interval: TimeInterval
+    public var tolerance: TimeInterval
+
+    /// Every 60 s at most while you're away (screen locked, display asleep, or another user
+    /// switched in) or in Low Power Mode: nobody reads a notification then.
+    public static let relaxedInterval: TimeInterval = 60
+
+    public init(every setting: TimeInterval, lowPower: Bool, away: Bool) {
+        var interval = max(5, setting)
+        if lowPower || away { interval = max(Self.relaxedInterval, interval) }
+        self.interval = interval
+        self.tolerance = interval * 0.1
+    }
+}
+
+/// When RamClean hands its free memory back on its own, besides after disk scans and when macOS
+/// signals memory pressure. malloc keeps freed pages for reuse; over a week of checks that left
+/// RamClean at 133 MB with 51 MB actually in use (2026-12-14). Once an hour bounds that drift.
+public struct ReliefSchedule: Sendable {
+    public var interval: TimeInterval
+    private var last: Date
+
+    public init(start: Date, interval: TimeInterval = 3600) { last = start; self.interval = interval }
+
+    /// True once `interval` has passed since the last relief (or a clock jump back), and starts the next wait.
+    public mutating func due(now: Date) -> Bool {
+        let gap = now.timeIntervalSince(last)
+        guard gap >= interval || gap < 0 else { return false }
+        last = now
+        return true
+    }
+}

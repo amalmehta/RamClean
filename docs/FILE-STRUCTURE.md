@@ -3,7 +3,6 @@
 ```
 RamClean/
 ├── README.md                     At-a-glance page: screenshots, diagram, links
-├── RamClean.md                   The project brief, open questions and changelog
 ├── project.yml                   xcodegen spec for the Mac app, Sparkle package and its public key (RamClean.xcodeproj is generated, not committed)
 ├── scripts/
 │   ├── build.sh                  Generate the project, build Release for this Mac's chip (--universal: both), copy to build/RamClean.app

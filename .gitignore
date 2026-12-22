@@ -10,3 +10,10 @@ xcuserdata/
 # Release output for the website, uploaded with the site rather than committed (docs/GO-LIVE.md)
 site/download/
 site/updates/
+
+# Build notes, kept local
+/CLAUDE.md
+/Guides.md
+/RamClean.md
+/Shortcuts.md
+/docs/PROMPTS.md

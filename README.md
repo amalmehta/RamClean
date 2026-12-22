@@ -31,8 +31,6 @@ flowchart LR
 - [What's where](docs/FILE-STRUCTURE.md)
 - [Go-live checklist](docs/GO-LIVE.md): for a paid Pro version later (Developer ID, notarization, Lemon Squeezy and Sparkle); RamClean itself is free (`ProductConfig.isFree`)
 - [Product website](site/index.html)
-- [Project brief](RamClean.md)
-- [Prompt log](docs/PROMPTS.md)
 
 ## How it was built
 

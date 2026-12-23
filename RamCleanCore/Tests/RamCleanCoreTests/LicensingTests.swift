@@ -85,6 +85,16 @@ final class LicensingTests: XCTestCase {
         XCTAssertTrue(ProductConfig.ramClean.isFree, "RamClean ships free; Pro comes later")
     }
 
+    func testSupportLinkShowsOnlyWhenFreeAndFilledIn() {
+        XCTAssertFalse(ProductConfig.ramClean.supportReady, "the shipped placeholder link stays hidden")
+        var free = config
+        free.isFree = true
+        free.supportURL = URL(string: "https://ramclean.lemonsqueezy.com/buy/abc")!
+        XCTAssertTrue(free.supportReady)
+        free.isFree = false
+        XCTAssertFalse(free.supportReady, "a paid copy shows Buy, not pay what you want")
+    }
+
     func testNothingLocksUntilSalesAreSetUp() {
         var unset = config
         unset.lemonSqueezyStoreID = 0

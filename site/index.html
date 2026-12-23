@@ -9,11 +9,11 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <!-- Price and links also live in RamCleanCore/Sources/RamCleanCore/Licensing/ProductConfig.swift; change both. -->
+  <!-- The pay-what-you-want link also lives in ProductConfig.swift (supportURL). Set both with scripts/set-support-link.sh. -->
   <div class="wrap">
     <header class="top">
       <a class="brand" href="index.html"><img src="images/icon.png" alt="">RamClean</a>
-      <nav><a href="#features">Features</a><a href="#price">Price</a><a href="privacy.html">Privacy</a></nav>
+      <nav><a href="#features">Features</a><a href="#price">Free</a><a href="privacy.html">Privacy</a></nav>
     </header>
   </div>
 
@@ -23,10 +23,10 @@
       <h1>Your Mac, minus the apps you forgot about.</h1>
       <p class="lede">RamClean lives in the menu bar, spots apps eating memory you aren't using, asks before quitting them, and learns your habits so it stops asking about the ones you need.</p>
       <div class="buttons">
-        <a class="button primary" href="https://REPLACE-ME.lemonsqueezy.com/buy/REPLACE-ME">Buy for $5</a>
-        <a class="button" href="download/RamClean.dmg">Download the 14-day free trial</a>
+        <a class="button primary" href="https://github.com/amalmehta/RamClean/releases/latest/download/RamClean.zip">Download free</a>
+        <a class="button" href="https://REPLACE-ME.lemonsqueezy.com/buy/REPLACE-ME">Pay what you want</a>
       </div>
-      <p class="small">One-time purchase. macOS 14 Sonoma or later. Signed and notarized by Apple.</p>
+      <p class="small">Free, with nothing locked. macOS 14 Sonoma or later, Apple silicon and Intel. <a href="#open">Opening it the first time</a></p>
       <img class="shot" src="images/overview.png" width="960" height="640" alt="RamClean's Overview: memory, CPU and disk bars above a list of apps with how much memory each uses and why it's protected.">
     </div>
 
@@ -38,7 +38,7 @@
           <div class="card"><h3>Never touches your work</h3><p>The app in front, anything playing audio, terminals running a command, and busy tools like Xcode mid-build are always protected.</p></div>
           <div class="card"><h3>Alerts with a fix</h3><p>When memory, CPU or disk crosses its line, the alert says what to quit, clear or move, with a one-tap fix that's always recoverable.</p></div>
           <div class="card"><h3>Finds space you can win</h3><p>Rebuildable caches, build folders in projects you've stopped, apps you haven't opened in months, and big files to move off the Mac. Nothing is deleted permanently.</p></div>
-          <div class="card"><h3>Private by design</h3><p>Your habits, answers and disk scans stay on your Mac. The only network calls are the licence check and update checks. <a href="privacy.html">Details</a></p></div>
+          <div class="card"><h3>Private by design</h3><p>Your habits, answers and disk scans stay on your Mac. RamClean makes no network calls at all. <a href="privacy.html">Details</a></p></div>
         </div>
       </div>
     </section>
@@ -75,27 +75,27 @@
 
     <section id="price" class="price">
       <div class="wrap narrow">
-        <h2>One price, yours to keep</h2>
-        <div class="amount">$5</div>
-        <p class="small">One-time purchase, plus any sales tax. Free updates for version 1.</p>
-        <ul>
-          <li>Every feature free for 14 days, no account or card needed</li>
-          <li>After the trial, monitoring and alerts keep working; quitting, clearing space and learning need a licence</li>
-          <li>Use your licence on your own Macs (up to the limit in your receipt)</li>
-          <li>30-day refund, no questions asked (<a href="refund.html">policy</a>)</li>
-        </ul>
+        <h2>Free. Pay what you want.</h2>
+        <p>Every feature is free, with no trial, no account and nothing locked. If RamClean saves you time, you can pay what you like, from $0. Paying changes nothing in the app; it tells me whether to keep building it.</p>
         <div class="buttons">
-          <a class="button primary" href="https://REPLACE-ME.lemonsqueezy.com/buy/REPLACE-ME">Buy RamClean</a>
-          <a class="button" href="download/RamClean.dmg">Try it free</a>
+          <a class="button primary" href="https://github.com/amalmehta/RamClean/releases/latest/download/RamClean.zip">Download free</a>
+          <a class="button" href="https://REPLACE-ME.lemonsqueezy.com/buy/REPLACE-ME">Pay what you want</a>
         </div>
-        <p class="small">Checkout and tax are handled by Lemon Squeezy, our reseller and merchant of record.</p>
+        <p class="small">Payments are handled by Lemon Squeezy, the reseller and merchant of record. Paid by mistake? Reply to your receipt email within 30 days for a full refund.</p>
+      </div>
+    </section>
+
+    <section id="open">
+      <div class="wrap narrow">
+        <h2>Opening it the first time</h2>
+        <p>RamClean isn't notarized by Apple yet, so macOS warns that it can't check it. Unzip it, drag RamClean to Applications and open it once. When macOS warns you, open System Settings → Privacy &amp; Security, scroll down and click <strong>Open Anyway</strong>. On macOS 14 you can instead right-click RamClean and choose <strong>Open</strong>. After that it opens normally.</p>
       </div>
     </section>
 
     <section>
       <div class="wrap narrow">
         <h2>Why isn't it on the Mac App Store?</h2>
-        <p>App Store apps must run in Apple's sandbox, and a sandboxed app can't quit other apps, which is RamClean's whole job. So RamClean is sold directly, signed with an Apple Developer ID and notarized by Apple, and updates itself securely.</p>
+        <p>App Store apps must run in Apple's sandbox, and a sandboxed app can't quit other apps, which is RamClean's whole job.</p>
       </div>
     </section>
   </main>
@@ -103,7 +103,7 @@
   <footer>
     <div class="wrap">
       <span>© 2026 Amal Mehta</span>
-      <span><a href="privacy.html">Privacy</a> · <a href="terms.html">Terms</a> · <a href="refund.html">Refunds</a> · <a href="mailto:support@REPLACE-ME.example.com">Support</a></span>
+      <span><a href="privacy.html">Privacy</a> · <a href="https://github.com/amalmehta/RamClean">Source</a> · <a href="https://github.com/amalmehta/RamClean/issues">Support</a></span>
     </div>
   </footer>
 </body>

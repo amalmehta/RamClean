@@ -86,6 +86,15 @@ private struct GeneralSettings: View {
             LabeledContent(updater.isConfigured ? "Updates are signed and checked against RamClean's update feed" : "Updates aren't set up in this copy yet") {
                 Button("Check for Updates…") { updater.checkForUpdates() }.disabled(!updater.canCheck)
             }
+            if model.licensing.config.supportReady {
+                Section {
+                    LabeledContent("RamClean is free, with nothing locked") {
+                        Button("Pay What You Want…") { NSWorkspace.shared.open(model.licensing.config.supportURL) }
+                    }
+                    Text("If it saves you time, you can pay what you like, from $0. Paying changes nothing in the app.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
         .formStyle(.grouped)
         .onReceive(recheck) { _ in

@@ -2,7 +2,9 @@
 
 A Mac menu bar app that spots apps eating memory you aren't using, asks before quitting them, and learns your habits so it stops asking about the ones you need.
 
-**Free.** [Download the latest release](https://github.com/amalmehta/RamClean/releases/latest/download/RamClean.zip) (macOS 14 or later, Apple silicon and Intel), unzip it and drag RamClean to Applications. It isn't notarized yet, so the first time, right-click it and choose **Open**.
+**Free, with nothing locked.** [Download the latest release](https://github.com/amalmehta/RamClean/releases/latest/download/RamClean.zip) (macOS 14 or later, Apple silicon and Intel), unzip it and drag RamClean to Applications. It isn't notarized yet, so the first time macOS warns you: open System Settings → Privacy & Security and click **Open Anyway** (on macOS 14, right-click it and choose **Open**).
+
+If it saves you time, you can [pay what you want](https://REPLACE-ME.lemonsqueezy.com/buy/REPLACE-ME), from $0. Paying changes nothing in the app.
 
 ![RamClean overview](docs/images/overview.png)
 
@@ -31,6 +33,7 @@ flowchart LR
 - [What's where](docs/FILE-STRUCTURE.md)
 - [Go-live checklist](docs/GO-LIVE.md): for a paid Pro version later (Developer ID, notarization, Lemon Squeezy and Sparkle); RamClean itself is free (`ProductConfig.isFree`)
 - [Product website](site/index.html)
+- [Would anyone pay for it?](docs/SUPPORT-TEST.md): the pay-what-you-want test, its bar and tally
 
 ## How it was built
 

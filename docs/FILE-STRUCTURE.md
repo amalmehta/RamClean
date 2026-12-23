@@ -4,9 +4,11 @@
 RamClean/
 ├── README.md                     At-a-glance page: screenshots, diagram, links
 ├── project.yml                   xcodegen spec for the Mac app, Sparkle package and its public key (RamClean.xcodeproj is generated, not committed)
+├── .github/workflows/site.yml    Publishes site/ to GitHub Pages; refuses while a REPLACE-ME is left
 ├── scripts/
 │   ├── build.sh                  Generate the project, build Release for this Mac's chip (--universal: both), copy to build/RamClean.app
 │   ├── release.sh                Developer ID sign, notarize, staple and make the DMG you sell (--check: only check the setup)
+│   ├── set-support-link.sh       Puts the pay-what-you-want link in ProductConfig, the site and the README
 │   ├── make-icon.swift           Draws the app icon and writes App/Assets.xcassets (swift scripts/make-icon.swift)
 │   └── make-notification-art.swift Draws the pictures in App/NotificationArt
 ├── App/                          The Mac app (SwiftUI + AppKit)
@@ -68,15 +70,16 @@ RamClean/
 │       ├── SampleBenchmark.swift Opt-in timing of a live check (RAMCLEAN_BENCH=1)
 │       └── ScanBenchmark.swift   Opt-in timing and memory left by a real disk scan (RAMCLEAN_BENCH=1)
 ├── site/                         The product website (static HTML, light and dark, phone-friendly)
-│   ├── index.html                Landing page: screenshots, price, Buy and trial download
-│   ├── privacy.html              What leaves the Mac (licence and update checks only)
-│   ├── terms.html, refund.html   Templates for legal review
+│   ├── index.html                Landing page: screenshots, free download, pay what you want, first-open help
+│   ├── privacy.html              Privacy for the free app (no network calls) and for paying
 │   ├── style.css
 │   └── images/                   Screenshots and icon, copied from docs/images
 └── docs/
     ├── INSTRUCTIONS.md           Setup, run, use, data files
     ├── SYSTEM-DESIGN.md          Architecture, flows, decisions, limits
     ├── GO-LIVE.md                What the owner does before selling: Apple, Lemon Squeezy, Sparkle keys, hosting
+    ├── SUPPORT-TEST.md           The pay-what-you-want test: its bar, weekly tally, steps and post drafts
+    ├── pro-site/                 Terms, refund and licence-check privacy templates for a paid Pro version
     ├── FILE-STRUCTURE.md         This file
     └── images/                   Screenshots and the 1024 px icon used by the README
 ```

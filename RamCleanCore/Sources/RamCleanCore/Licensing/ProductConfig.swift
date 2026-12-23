@@ -28,16 +28,20 @@ public struct ProductConfig: Sendable {
     /// Free for everyone: no trial clock, no Buy button, nothing locked. The licence code stays
     /// for a paid Pro version later; set this to false and fill in the store to turn it on.
     public var isFree: Bool
+    /// Lemon Squeezy "pay what you want" link, shown in Settings → General while RamClean is
+    /// free. Paying unlocks nothing; it measures whether people would pay (docs/SUPPORT-TEST.md).
+    public var supportURL: URL
 
     public init(name: String, price: String, trialDays: Int, offlineGraceDays: Int, recheckHours: Double,
                 checkoutURL: URL, websiteURL: URL, appcastURL: URL,
                 lemonSqueezyStoreID: Int, lemonSqueezyProductID: Int,
-                licenceAPI: URL = URL(string: "https://api.lemonsqueezy.com/v1/licenses")!, isFree: Bool = false) {
+                licenceAPI: URL = URL(string: "https://api.lemonsqueezy.com/v1/licenses")!, isFree: Bool = false,
+                supportURL: URL = URL(string: "https://REPLACE-ME.lemonsqueezy.com/buy/REPLACE-ME")!) {
         self.name = name; self.price = price; self.trialDays = trialDays; self.offlineGraceDays = offlineGraceDays
         self.recheckHours = recheckHours; self.checkoutURL = checkoutURL; self.websiteURL = websiteURL
         self.appcastURL = appcastURL; self.lemonSqueezyStoreID = lemonSqueezyStoreID
         self.lemonSqueezyProductID = lemonSqueezyProductID; self.licenceAPI = licenceAPI
-        self.isFree = isFree
+        self.isFree = isFree; self.supportURL = supportURL
     }
 
     /// Placeholder text that scripts/release.sh refuses to ship.
@@ -54,7 +58,8 @@ public struct ProductConfig: Sendable {
         appcastURL: URL(string: "https://REPLACE-ME.example.com/updates/appcast.xml")!,
         lemonSqueezyStoreID: 0,
         lemonSqueezyProductID: 0,
-        isFree: true
+        isFree: true,
+        supportURL: URL(string: "https://REPLACE-ME.lemonsqueezy.com/buy/REPLACE-ME")!
     )
 
     /// True once the store and product IDs and the checkout link are filled in. Until then the
@@ -62,6 +67,10 @@ public struct ProductConfig: Sendable {
     public var salesReady: Bool {
         lemonSqueezyStoreID > 0 && lemonSqueezyProductID > 0 && !checkoutURL.absoluteString.contains(Self.placeholder)
     }
+
+    /// True when the free app should offer the pay-what-you-want link: only while it's free,
+    /// and only once a real link replaces the placeholder.
+    public var supportReady: Bool { isFree && !supportURL.absoluteString.contains(Self.placeholder) }
 
     public var updatesReady: Bool { !appcastURL.absoluteString.contains(Self.placeholder) }
 }

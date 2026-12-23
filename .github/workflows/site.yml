@@ -1,0 +1,26 @@
+# Publishes site/ to GitHub Pages (amalmehta.com/RamClean/). Turn Pages on first:
+# Settings → Pages → Source: GitHub Actions. It refuses to publish while a placeholder is left.
+name: Website
+on:
+  push:
+    branches: [main]
+    paths: [site/**, .github/workflows/site.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency: { group: pages, cancel-in-progress: true }
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: "${{ steps.deploy.outputs.page_url }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: No placeholders left
+        run: "! grep -rn REPLACE-ME site/ || { echo 'Run scripts/set-support-link.sh first'; exit 1; }"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - id: deploy
+        uses: actions/deploy-pages@v4

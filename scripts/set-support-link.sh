@@ -12,5 +12,7 @@ export PLACEHOLDER='https://REPLACE-ME.lemonsqueezy.com/buy/REPLACE-ME' URL="$ur
 perl -0pi -e 's|supportURL: URL\(string: "\Q$ENV{PLACEHOLDER}\E"\)!\n    \)|supportURL: URL(string: "$ENV{URL}")!\n    )|' $config
 grep -qF "supportURL: URL(string: \"$url\")" $config || { echo "Couldn't find the supportURL placeholder in $config" >&2; exit 1; }
 perl -pi -e 's|\Q$ENV{PLACEHOLDER}\E|$ENV{URL}|g' site/index.html README.md
+# The README keeps the line hidden in a comment until there's a real link; show it now.
+perl -pi -e 's|^<!-- support-link \(scripts/set-support-link\.sh shows it\): (.*) -->$|$1|' README.md
 if grep -q REPLACE-ME site/index.html README.md; then echo "A placeholder is still left in site/index.html or README.md" >&2; exit 1; fi
 echo "Set in $config, site/index.html and README.md. Rebuild with ./scripts/build.sh --universal."

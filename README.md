@@ -4,7 +4,7 @@ A Mac menu bar app that spots apps eating memory you aren't using, asks before q
 
 **Free, with nothing locked.** [Download the latest release](https://github.com/amalmehta/RamClean/releases/latest/download/RamClean.zip) (macOS 14 or later, Apple silicon and Intel), unzip it and drag RamClean to Applications. It isn't notarized yet, so the first time macOS warns you: open System Settings → Privacy & Security and click **Open Anyway** (on macOS 14, right-click it and choose **Open**).
 
-If it saves you time, you can [pay what you want](https://REPLACE-ME.lemonsqueezy.com/buy/REPLACE-ME), from $0. Paying changes nothing in the app.
+<!-- support-link (scripts/set-support-link.sh shows it): If it saves you time, you can [pay what you want](https://REPLACE-ME.lemonsqueezy.com/buy/REPLACE-ME), from $0. Paying changes nothing in the app. -->
 
 ![RamClean overview](docs/images/overview.png)
 

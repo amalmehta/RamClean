@@ -15,6 +15,9 @@ public enum MemoryFootprint {
     /// Asks malloc to hand free pages back to macOS. After a big, short-lived job (a disk scan,
     /// training) malloc otherwise keeps them, so the footprint stays at the job's peak.
     /// Returns the bytes released.
+    ///
+    /// Does nothing on Apple silicon: malloc there has no such step (libmalloc's xzone allocator).
+    /// It lists freed pages for macOS to take whenever it needs them, though they still count here.
     @discardableResult
     public static func returnFreePages() -> Int { malloc_zone_pressure_relief(nil, 0) }
 }

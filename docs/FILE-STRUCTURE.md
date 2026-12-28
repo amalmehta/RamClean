@@ -36,7 +36,7 @@ RamClean/
 │   ├── Sources/RamCleanCore/
 │   │   ├── ProcessSampler.swift  Per-process memory, CPU and terminal info (libproc); paths reused between checks
 │   │   ├── SystemSampler.swift   Memory, pressure, swap, CPU, disk (the costly free-space figure every 5 min)
-│   │   ├── CheckSchedule.swift   How often to check (relaxed while calm or away), timer tolerance, hourly memory relief
+│   │   ├── CheckSchedule.swift   How often to check (relaxed while calm or away), timer tolerance, memory relief, when to retrain
 │   │   ├── ActiveWork.swift      Busy check: builds, Claude Code, audio, sleep assertions
 │   │   ├── AudioActivity.swift   Which processes are playing audio, kept current by Core Audio's notices
 │   │   ├── ProcessTree.swift     Who started whom, built once per check

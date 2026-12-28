@@ -286,6 +286,7 @@ final class AppModel: ObservableObject {
                     let visible = self.uiVisible
                     if visible != self.wasVisible {
                         self.wasVisible = visible
+                        if !visible { self.relief.windowClosed(now: Date()) }
                         if self.calm { self.scheduleTimer() }
                     }
                     guard visible, self.uiStale else { return }

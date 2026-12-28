@@ -24,13 +24,28 @@ final class EfficiencyTests: XCTestCase {
 
     // MARK: Hourly relief
 
-    func testReliefIsDueHourly() {
+    func testReliefIsDueSoonAfterLaunchThenHourly() {
         let t0 = Date(timeIntervalSince1970: 1_000_000)
         var r = ReliefSchedule(start: t0)
-        XCTAssertFalse(r.due(now: t0.addingTimeInterval(59 * 60)))
-        XCTAssertTrue(r.due(now: t0.addingTimeInterval(3600)))
-        XCTAssertFalse(r.due(now: t0.addingTimeInterval(3600 + 15)), "the wait restarts after each relief")
-        XCTAssertTrue(r.due(now: t0.addingTimeInterval(7200)))
+        XCTAssertFalse(r.due(now: t0 + 9 * 60))
+        XCTAssertTrue(r.due(now: t0 + 600))
+        XCTAssertFalse(r.due(now: t0 + 600 + 59 * 60), "then hourly")
+        XCTAssertTrue(r.due(now: t0 + 600 + 3600))
+        XCTAssertFalse(r.due(now: t0 + 600 + 3615), "the wait restarts after each relief")
+    }
+
+    func testReliefComesSoonAfterTheWindowClosesButNotTooOften() {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        var r = ReliefSchedule(start: t0)
+        XCTAssertTrue(r.due(now: t0 + 600))
+        r.windowClosed(now: t0 + 2000)
+        XCTAssertFalse(r.due(now: t0 + 2015))
+        XCTAssertTrue(r.due(now: t0 + 2030))
+        r.windowClosed(now: t0 + 2040)
+        XCTAssertFalse(r.due(now: t0 + 2100), "one was only just done")
+        XCTAssertTrue(r.due(now: t0 + 2330))
+        r.windowClosed(now: t0 + 2330 + 3590)
+        XCTAssertTrue(r.due(now: t0 + 2330 + 3600), "closing a window never puts it off")
     }
 
     func testReliefRecoversFromAClockJumpBack() {
@@ -55,8 +70,33 @@ final class EfficiencyTests: XCTestCase {
         MemoryFootprint.returnFreePages()
         let after = try XCTUnwrap(MemoryFootprint.current())
         let mb = { (bytes: UInt64) in "\(bytes >> 20) MB" }
-        XCTAssertLessThan(after + (48 << 20), inUse, "most of the 64 MB should go back to macOS: "
-            + "\(mb(before)) before, \(mb(inUse)) in use, \(mb(freed)) freed, \(mb(after)) after")
+        let steps = "\(mb(before)) before, \(mb(inUse)) in use, \(mb(freed)) freed, \(mb(after)) after"
+        if after + (48 << 20) < inUse { return }
+        // Apple silicon's malloc keeps freed pages on a list macOS can take from at any time. They
+        // still count in the footprint, so ask macOS whether it really could have them back.
+        let reclaimable = try XCTUnwrap(Self.reclaimableBytes(), "footprint didn't say; \(steps)")
+        XCTAssertGreaterThan(reclaimable, 48 << 20, "the 64 MB is neither returned nor reclaimable: \(steps), \(mb(reclaimable)) reclaimable")
+    }
+
+    /// The "Reclaimable" total that `/usr/bin/footprint` reports for this process.
+    private static func reclaimableBytes() throws -> UInt64? {
+        let tool = Process(), out = Pipe()
+        tool.executableURL = URL(fileURLWithPath: "/usr/bin/footprint")
+        tool.arguments = ["\(getpid())"]
+        tool.standardOutput = out
+        tool.standardError = FileHandle.nullDevice
+        try tool.run()
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        tool.waitUntilExit()
+        // "  48 MB      12 MB       400 KB       6499    TOTAL"
+        guard let total = text.split(separator: "\n").last(where: { $0.hasSuffix("TOTAL") }) else { return nil }
+        let f = total.split(separator: " ")
+        guard f.count == 8, let n = Double(f[4]), let unit = ["B": 1.0, "KB": 1024, "MB": 1_048_576, "GB": 1_073_741_824][String(f[5])] else { return nil }
+        return UInt64(n * unit)
+    }
+
+    func testReclaimableIsReadFromTheFootprintTool() throws {
+        XCTAssertNotNil(try Self.reclaimableBytes(), "the output changed, or it couldn't look at this process")
     }
 
     // MARK: Process paths

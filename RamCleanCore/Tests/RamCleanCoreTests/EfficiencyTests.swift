@@ -46,12 +46,17 @@ final class EfficiencyTests: XCTestCase {
         var blocks: [UnsafeMutableRawPointer] = (0..<4000).map { _ in
             let p = malloc(16 * 1024)!; memset(p, 1, 16 * 1024); return p
         }
+        // Measured while they're in use: some versions of malloc give pages back as soon as they're
+        // freed, which leaves nothing for `returnFreePages` to do and is just as good.
+        let inUse = try XCTUnwrap(MemoryFootprint.current())
         blocks.shuffle()
         blocks.forEach { free($0) }
-        let peak = MemoryFootprint.current() ?? before
+        let freed = try XCTUnwrap(MemoryFootprint.current())
         MemoryFootprint.returnFreePages()
-        let after = MemoryFootprint.current() ?? peak
-        XCTAssertLessThan(after, peak, "freed pages should go back to macOS")
+        let after = try XCTUnwrap(MemoryFootprint.current())
+        let mb = { (bytes: UInt64) in "\(bytes >> 20) MB" }
+        XCTAssertLessThan(after + (48 << 20), inUse, "most of the 64 MB should go back to macOS: "
+            + "\(mb(before)) before, \(mb(inUse)) in use, \(mb(freed)) freed, \(mb(after)) after")
     }
 
     // MARK: Process paths

@@ -16,8 +16,8 @@ public enum MemoryFootprint {
     /// training) malloc otherwise keeps them, so the footprint stays at the job's peak.
     /// Returns the bytes released.
     ///
-    /// Does nothing on Apple silicon: malloc there has no such step (libmalloc's xzone allocator).
-    /// It lists freed pages for macOS to take whenever it needs them, though they still count here.
+    /// Works on Intel. On CI's Apple silicon Mac it had no effect: 64 MB of freed blocks stayed in
+    /// the footprint, and macOS reported none of it as reclaimable. The cause isn't known.
     @discardableResult
     public static func returnFreePages() -> Int { malloc_zone_pressure_relief(nil, 0) }
 }

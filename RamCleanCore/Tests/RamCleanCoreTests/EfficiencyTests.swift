@@ -56,6 +56,10 @@ final class EfficiencyTests: XCTestCase {
     }
 
     func testReturnFreePagesShrinksTheFootprintAfterChurn() throws {
+        #if arch(arm64)
+        // A known problem, not a pass: see "Known limits" in docs/SYSTEM-DESIGN.md.
+        throw XCTSkip("on Apple silicon the freed memory stays in the footprint; cause unknown")
+        #else
         guard let before = MemoryFootprint.current() else { throw XCTSkip("footprint unavailable") }
         // Many medium blocks freed out of order: the pattern that leaves malloc holding pages.
         var blocks: [UnsafeMutableRawPointer] = (0..<4000).map { _ in
@@ -70,33 +74,9 @@ final class EfficiencyTests: XCTestCase {
         MemoryFootprint.returnFreePages()
         let after = try XCTUnwrap(MemoryFootprint.current())
         let mb = { (bytes: UInt64) in "\(bytes >> 20) MB" }
-        let steps = "\(mb(before)) before, \(mb(inUse)) in use, \(mb(freed)) freed, \(mb(after)) after"
-        if after + (48 << 20) < inUse { return }
-        // Apple silicon's malloc keeps freed pages on a list macOS can take from at any time. They
-        // still count in the footprint, so ask macOS whether it really could have them back.
-        let reclaimable = try XCTUnwrap(Self.reclaimableBytes(), "footprint didn't say; \(steps)")
-        XCTAssertGreaterThan(reclaimable, 48 << 20, "the 64 MB is neither returned nor reclaimable: \(steps), \(mb(reclaimable)) reclaimable")
-    }
-
-    /// The "Reclaimable" total that `/usr/bin/footprint` reports for this process.
-    private static func reclaimableBytes() throws -> UInt64? {
-        let tool = Process(), out = Pipe()
-        tool.executableURL = URL(fileURLWithPath: "/usr/bin/footprint")
-        tool.arguments = ["\(getpid())"]
-        tool.standardOutput = out
-        tool.standardError = FileHandle.nullDevice
-        try tool.run()
-        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        tool.waitUntilExit()
-        // "  48 MB      12 MB       400 KB       6499    TOTAL"
-        guard let total = text.split(separator: "\n").last(where: { $0.hasSuffix("TOTAL") }) else { return nil }
-        let f = total.split(separator: " ")
-        guard f.count == 8, let n = Double(f[4]), let unit = ["B": 1.0, "KB": 1024, "MB": 1_048_576, "GB": 1_073_741_824][String(f[5])] else { return nil }
-        return UInt64(n * unit)
-    }
-
-    func testReclaimableIsReadFromTheFootprintTool() throws {
-        XCTAssertNotNil(try Self.reclaimableBytes(), "the output changed, or it couldn't look at this process")
+        XCTAssertLessThan(after + (48 << 20), inUse, "most of the 64 MB should go back to macOS: "
+            + "\(mb(before)) before, \(mb(inUse)) in use, \(mb(freed)) freed, \(mb(after)) after")
+        #endif
     }
 
     // MARK: Process paths

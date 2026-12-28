@@ -324,8 +324,20 @@ final class AppModel: ObservableObject {
             // worked out here, once per check, so judging on the main thread only looks it up.
             let busy = activeWork.update(groups: groups, tree: tree, assertions: assertions.read(now: now),
                                          audioPIDs: audio, now: now)
-            Task { @MainActor in self.assess(snapshot, groups, audio: audio, busy: busy) }
+            Task { @MainActor in
+                self.assess(snapshot, groups, audio: audio, busy: busy)
+                Self.clearFinishedObjects()
+            }
         }
+    }
+
+    /// AppKit empties the main thread's autorelease pool only after handling an event. RamClean runs
+    /// from timers, often with nobody clicking in it, so finished objects piled up: about 2 MB for
+    /// every 10 times the window was shown. An event that means nothing makes AppKit empty it.
+    private static func clearFinishedObjects() {
+        guard let event = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
+                                             windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0) else { return }
+        NSApp.postEvent(event, atStart: false)
     }
 
     private func assess(_ snapshot: SystemSnapshot, _ groups: [AppGroup], audio: Set<Int32>, busy: [String: ActiveWorkReason]) {
@@ -359,7 +371,10 @@ final class AppModel: ObservableObject {
         if !notificationsPaused { checkDiskForecast(snapshot, now: now) }
         for (r, outcome) in kills.expire(now: now) { resolve(r, outcome, at: now) }
         habitStore.saveIfDue(now: now)
-        if relief.due(now: now) { DispatchQueue.global(qos: .background).async { MemoryFootprint.returnFreePages() } }
+        if relief.due(now: now) {
+            // A little later, so what `clearFinishedObjects` frees after this check goes back too.
+            DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + 2) { MemoryFootprint.returnFreePages() }
+        }
 
         if pausedUntil.map({ $0 <= now }) ?? false { resumeNotifications() }
         guard !notificationsPaused else { return }

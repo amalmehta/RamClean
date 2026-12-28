@@ -280,8 +280,12 @@ final class AppModel: ObservableObject {
     /// Catches the UI up, and checks at once, when a window or the menu bar panel comes on screen.
     private func watchVisibility() {
         for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 MainActor.assumeIsolated {
+                    // Each time RamClean loses focus, AppKit draws a full-size picture of its window to
+                    // show at the next launch: 9.6 MB, kept by malloc afterwards. The window fills with
+                    // live data at once, so the picture isn't worth it. Its place and size still restore.
+                    (note.object as? NSWindow)?.disableSnapshotRestoration()
                     guard let self else { return }
                     let visible = self.uiVisible
                     if visible != self.wasVisible {

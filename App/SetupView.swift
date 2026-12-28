@@ -11,8 +11,7 @@ struct SetupView: View {
 
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @State private var login = SMAppService.mainApp.status
-    @State private var loginError: String?
+    @ObservedObject private var alwaysOpen = AlwaysOpen.shared
     @State private var notifications: UNAuthorizationStatus = .notDetermined
     @State private var trusted = AXIsProcessTrusted()
     /// Re-checked every second, so each row turns to "On" as soon as you allow it in System Settings.
@@ -30,15 +29,14 @@ struct SetupView: View {
             }
 
             VStack(spacing: 0) {
-                row("power", "Open at login",
-                    "RamClean only watches and learns while it's running, so this keeps it going after a restart.") {
-                    Toggle("", isOn: Binding(get: { login == .enabled || login == .requiresApproval }, set: setOpenAtLogin))
-                        .toggleStyle(.switch).labelsHidden()
+                row("power", "Always open",
+                    "RamClean only watches and learns while it's running, so this opens it at login and again if it ever closes.") {
+                    AlwaysOpenToggle().toggleStyle(.switch).labelsHidden()
                 }
-                if login == .requiresApproval {
+                if alwaysOpen.status == .requiresApproval {
                     note("macOS needs your OK in Login Items.") { Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() } }
                 }
-                if let loginError { Text(loginError).font(.caption).foregroundStyle(.red).padding(.horizontal, 14).padding(.bottom, 8) }
+                if let problem = alwaysOpen.problem { Text(problem).font(.caption).foregroundStyle(.red).padding(.horizontal, 14).padding(.bottom, 8) }
                 Divider()
                 row("bell.badge", "Notifications",
                     "How it asks \"Quit?\" when memory is tight. Without them, suggestions only show in the menu bar.") {
@@ -105,13 +103,8 @@ struct SetupView: View {
 
     private func refresh() async {
         trusted = AXIsProcessTrusted()
-        login = SMAppService.mainApp.status
+        alwaysOpen.refresh()
         notifications = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-    }
-
-    private func setOpenAtLogin(_ on: Bool) {
-        loginError = LoginItem.set(on)
-        login = SMAppService.mainApp.status
     }
 
     private func open(_ url: String) {
@@ -124,14 +117,11 @@ struct SetupView: View {
     }
 }
 
-/// Turns Open at login on or off; returns what went wrong, if anything.
-enum LoginItem {
-    static func set(_ on: Bool) -> String? {
-        do {
-            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            return nil
-        } catch {
-            return "Couldn't \(on ? "turn on" : "turn off") Open at login: \(error.localizedDescription)"
-        }
+/// The Always open switch, in setup and in Settings.
+struct AlwaysOpenToggle: View {
+    @ObservedObject private var alwaysOpen = AlwaysOpen.shared
+
+    var body: some View {
+        Toggle("Always open", isOn: Binding(get: { alwaysOpen.isOn }, set: { on in Task { await alwaysOpen.set(on) } }))
     }
 }

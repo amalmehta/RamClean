@@ -37,7 +37,16 @@ public final class ProcessSampler {
         let name: String
         let path: String
         let cpuNs: UInt64
+        let readNs: UInt64
+        /// The last reading of a macOS background process, reused for up to a minute.
+        let resting: ProcessSnapshot?
     }
+    /// macOS's own daemons and services, about half of all processes, are read this often. RamClean
+    /// never suggests them; they only appear in the "shown, not suggested" list. Apps, anything
+    /// in an app, developer tools and other people's agents are read on every check.
+    public static let restingInterval: TimeInterval = 60
+    /// Processes read afresh on the last check (for tests and benchmarks).
+    public private(set) var freshReads = 0
     /// `pbi_name` (32 bytes) then `pbi_comm` (16) as they came from the kernel, to notice an
     /// `exec` under the same pid: a shell that runs `exec claude` keeps its pid and start time.
     private typealias RawName = (UInt64, UInt64, UInt64, UInt64, UInt64, UInt64)
@@ -76,7 +85,14 @@ public final class ProcessSampler {
         let bsdSize = Int32(MemoryLayout<proc_bsdinfo>.size)
         var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
 
+        freshReads = 0
         for pid in pids.prefix(Int(count)) where pid > 0 {
+            if let k = known[pid], let snapshot = k.resting, Double(now - k.readNs) / 1e9 < Self.restingInterval - 1 {
+                marks[pid] = k
+                result.append(snapshot)
+                continue
+            }
+            freshReads += 1
             var bsd = proc_bsdinfo()
             guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, bsdSize) == bsdSize else { continue }
 
@@ -107,22 +123,31 @@ public final class ProcessSampler {
             let cpuNs = (ru.ri_user_time + ru.ri_system_time) * numer / denom
             var cpuPercent = 0.0
             if elapsed > 0, let prev, prev.start == start, cpuNs >= prev.cpuNs {
-                cpuPercent = Double(cpuNs - prev.cpuNs) / Double(elapsed) * 100
+                cpuPercent = Double(cpuNs - prev.cpuNs) / Double(max(now - prev.readNs, 1)) * 100
             } else if elapsed > 0 {
                 let age = wallNow - (Double(bsd.pbi_start_tvsec) + Double(bsd.pbi_start_tvusec) / 1_000_000)
                 if age >= 0.5, age <= Double(elapsed) / 1e9 + 1 { cpuPercent = Double(cpuNs) / 1e9 / age * 100 }
             }
-            marks[pid] = Known(start: start, rawName: rawName, name: name, path: path, cpuNs: cpuNs)
-
-            result.append(ProcessSnapshot(
+            let snapshot = ProcessSnapshot(
                 pid: pid, ppid: Int32(bsd.pbi_ppid), uid: bsd.pbi_uid, name: name, path: path,
                 footprintBytes: ru.ri_phys_footprint, cpuPercent: cpuPercent,
                 hasTTY: (bsd.pbi_flags & 0x2) != 0 // PROC_FLAG_CONTROLT
-            ))
+            )
+            // Not on its first reading, which has no CPU figure to keep yet.
+            let rests = same && elapsed > 0 && !snapshot.hasTTY && Self.isSystemService(path)
+            marks[pid] = Known(start: start, rawName: rawName, name: name, path: path, cpuNs: cpuNs, readNs: now,
+                               resting: rests ? snapshot : nil)
+            result.append(snapshot)
         }
         known = marks
         pathLookups = lookups
         return result
+    }
+
+    /// Part of macOS and not inside an app (Finder and Safari are apps under /System too).
+    static func isSystemService(_ path: String) -> Bool {
+        (path.hasPrefix("/System/Library/") || path.hasPrefix("/usr/libexec/") || path.hasPrefix("/usr/sbin/"))
+            && AppGrouper.bundlePath(for: path) == nil
     }
 
     private static func rawName(_ bsd: inout proc_bsdinfo) -> RawName {

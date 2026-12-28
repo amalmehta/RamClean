@@ -117,6 +117,6 @@ public final class KillLedger {
     }
 
     private func persist() {
-        if let data = try? HabitStore.encoder.encode(pending) { try? data.write(to: fileURL, options: .atomic) }
+        if let data = try? HabitStore.encoder.encode(pending) { SafeFile.replace(fileURL, with: data) }
     }
 }

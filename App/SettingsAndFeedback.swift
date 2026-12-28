@@ -27,21 +27,22 @@ private struct GeneralSettings: View {
     @ObservedObject private var updater = Updater.shared
     /// Re-checked every second, so the row flips to "On" as soon as you grant access.
     @State private var trusted = AXIsProcessTrusted()
-    @State private var login = SMAppService.mainApp.status
-    @State private var loginError: String?
+    @ObservedObject private var alwaysOpen = AlwaysOpen.shared
     private let recheck = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         Form {
-            Toggle("Open at login", isOn: Binding(get: { login == .enabled || login == .requiresApproval }, set: setOpenAtLogin))
-            if login == .requiresApproval {
+            AlwaysOpenToggle()
+            if alwaysOpen.status == .requiresApproval {
                 LabeledContent("macOS needs your OK to open RamClean at login") {
                     Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
                 }
             }
-            if let loginError {
-                Text(loginError).font(.caption).foregroundStyle(.red)
+            if let problem = alwaysOpen.problem {
+                Text(problem).font(.caption).foregroundStyle(.red)
             }
+            Text("Opens RamClean at login, and again within seconds if it crashes or something else closes it, including Quit in the Dock. ⌘Q only closes its windows. To really quit, use the power button in the menu bar panel or ⌥⌘Q; it then stays closed until you open it or log in again.")
+                .font(.caption).foregroundStyle(.secondary)
             Toggle("Send notifications suggesting apps to quit", isOn: $model.prefs.notificationsEnabled)
             Toggle("Send a summary of last week on Monday mornings", isOn: $model.prefs.weeklySummaryEnabled)
             Button("Send a test notification") { model.notifier.sendTest() }
@@ -99,15 +100,8 @@ private struct GeneralSettings: View {
         .formStyle(.grouped)
         .onReceive(recheck) { _ in
             trusted = AXIsProcessTrusted()
-            login = SMAppService.mainApp.status
+            alwaysOpen.refresh()
         }
-    }
-
-    /// RamClean only watches while it's running, so opening at login keeps its habit
-    /// data and alerts going after a restart.
-    private func setOpenAtLogin(_ on: Bool) {
-        loginError = LoginItem.set(on)
-        login = SMAppService.mainApp.status
     }
 }
 

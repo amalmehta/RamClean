@@ -81,7 +81,9 @@ struct MenuBarView: View {
                 }
                 Spacer()
                 SettingsLink { Image(systemName: "gearshape") }.help("Settings")
-                Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }.help("Quit RamClean")
+                Button { AlwaysOpen.shared.quitOnPurpose() } label: { Image(systemName: "power") }
+                    .help(AlwaysOpen.shared.isOn ? "Quit RamClean until you open it or log in again" : "Quit RamClean")
+                    .accessibilityLabel("Quit RamClean")
             }
             .buttonStyle(.borderless)
         }

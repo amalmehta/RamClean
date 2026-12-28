@@ -60,12 +60,11 @@ public enum ActiveWork {
     /// never suggested anyway. `audioPIDs` is Core Audio's list; audio assertions add to it.
     public static func detect(groups: [AppGroup], processes: [ProcessSnapshot], assertions: [PowerAssertion],
                               audioPIDs: Set<Int32>, limits: Limits = Limits()) -> [String: ActiveWorkReason] {
-        var children: [Int32: [Int32]] = [:]
-        var byPID: [Int32: ProcessSnapshot] = [:]
-        for p in processes {
-            byPID[p.pid] = p
-            if p.ppid != p.pid { children[p.ppid, default: []].append(p.pid) }
-        }
+        detect(groups: groups, tree: ProcessTree(processes), assertions: assertions, audioPIDs: audioPIDs, limits: limits)
+    }
+
+    public static func detect(groups: [AppGroup], tree: ProcessTree, assertions: [PowerAssertion],
+                              audioPIDs: Set<Int32>, limits: Limits = Limits()) -> [String: ActiveWorkReason] {
         var audio = audioPIDs
         var sleep: [Int32: String] = [:]
         for a in assertions {
@@ -74,8 +73,7 @@ public enum ActiveWork {
 
         var result: [String: ActiveWorkReason] = [:]
         for g in groups where g.kind == .app || g.kind == .menuBar {
-            let tree = descendants(of: g.pids, children: children)
-            if let r = reason(tree: tree, byPID: byPID, children: children, audio: audio, sleep: sleep, limits: limits) {
+            if let r = reason(pids: tree.descendants(of: g.pids), tree: tree, audio: audio, sleep: sleep, limits: limits) {
                 result[g.id] = r
             }
         }
@@ -83,9 +81,9 @@ public enum ActiveWork {
     }
 
     /// Checked in order of how sure a sign it is: a build, an agent at work, sound, a sleep assertion.
-    static func reason(tree: [Int32], byPID: [Int32: ProcessSnapshot], children: [Int32: [Int32]],
+    static func reason(pids: [Int32], tree: ProcessTree,
                        audio: Set<Int32>, sleep: [Int32: String], limits: Limits) -> ActiveWorkReason? {
-        let procs = tree.compactMap { byPID[$0] }
+        let procs = pids.compactMap { tree.index($0).map { tree.processes[$0] } }
         if let remote = procs.first(where: { remoteBuildTools.contains($0.name) }) {
             return .building(tool: remote.name)
         }
@@ -94,32 +92,18 @@ public enum ActiveWork {
             return .building(tool: busiest.name)
         }
         for agent in procs where isAgent(agent) {
-            let below = descendants(of: [agent.pid], children: children).dropFirst()
-            if below.contains(where: { (byPID[$0]?.cpuPercent ?? 0) >= limits.agentChildCPU }) { return .agentRunning }
+            let below = tree.descendants(of: [agent.pid]).dropFirst()
+            if below.contains(where: { (tree.index($0).map { tree.processes[$0].cpuPercent } ?? 0) >= limits.agentChildCPU }) { return .agentRunning }
         }
-        if tree.contains(where: audio.contains) { return .playingAudio }
-        if let pid = tree.first(where: { sleep[$0] != nil }) { return .preventingSleep(name: sleep[pid]!) }
+        if pids.contains(where: audio.contains) { return .playingAudio }
+        if let pid = pids.first(where: { sleep[$0] != nil }) { return .preventingSleep(name: sleep[pid]!) }
         return nil
     }
 
-    static func isAgent(_ p: ProcessSnapshot) -> Bool {
-        agentNames.contains(p.name) || agentNames.contains((p.path as NSString).lastPathComponent)
-    }
+    private static let agentPaths = agentNames.map { "/" + $0 }
 
-    /// The pids and everything started under them, roots first. Capped, in case of a cycle
-    /// from a recycled pid.
-    static func descendants(of roots: [Int32], children: [Int32: [Int32]]) -> [Int32] {
-        var seen = Set<Int32>()
-        var order: [Int32] = []
-        var queue = roots.filter { $0 > 1 }
-        var i = 0
-        while i < queue.count, order.count < 4096 {
-            let pid = queue[i]; i += 1
-            guard seen.insert(pid).inserted else { continue }
-            order.append(pid)
-            queue.append(contentsOf: children[pid] ?? [])
-        }
-        return order
+    static func isAgent(_ p: ProcessSnapshot) -> Bool {
+        agentNames.contains(p.name) || agentPaths.contains { p.path.hasSuffix($0) }
     }
 }
 
@@ -137,11 +121,20 @@ public final class ActiveWorkTracker: @unchecked Sendable {
 
     public func update(groups: [AppGroup], processes: [ProcessSnapshot], assertions: [PowerAssertion],
                        audioPIDs: Set<Int32>, now: Date) -> [String: ActiveWorkReason] {
-        let found = ActiveWork.detect(groups: groups, processes: processes, assertions: assertions,
+        update(groups: groups, tree: ProcessTree(processes), assertions: assertions, audioPIDs: audioPIDs, now: now)
+    }
+
+    public func update(groups: [AppGroup], tree: ProcessTree, assertions: [PowerAssertion],
+                       audioPIDs: Set<Int32>, now: Date) -> [String: ActiveWorkReason] {
+        let found = ActiveWork.detect(groups: groups, tree: tree, assertions: assertions,
                                       audioPIDs: audioPIDs, limits: limits)
         for (id, r) in found { last[id] = (r, now) }
-        let present = Set(groups.map(\.id))
-        last = last.filter { present.contains($0.key) && now.timeIntervalSince($0.value.at) < linger }
+        // Only apps that were busy but aren't now need looking up, usually none or a few.
+        let quiet = last.keys.filter { found[$0] == nil }
+        if !quiet.isEmpty {
+            let gone = Set(quiet).subtracting(groups.lazy.map(\.id))
+            for id in quiet where gone.contains(id) || now.timeIntervalSince(last[id]!.at) >= linger { last[id] = nil }
+        }
         return last.mapValues(\.reason)
     }
 }
@@ -171,6 +164,43 @@ public struct PowerAssertion: Equatable, Sendable {
     public var preventsSleep: Bool { Self.sleepTypes.contains(type) }
     public var isAudioOutput: Bool {
         resources.contains("audio-out") || (name.hasPrefix("com.apple.audio.") && name.contains(".context."))
+    }
+}
+
+/// Reads the assertions once a minute rather than on every check. That's safe because a busy app
+/// counts as busy for two minutes (`ActiveWorkTracker.linger`), and RamClean asks again
+/// (`BusyNow`) right before it suggests or automatically quits an app.
+public final class AssertionCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cached: (list: [PowerAssertion], at: Date)?
+    private let interval: TimeInterval
+    private let source: () -> [PowerAssertion]
+
+    public init(interval: TimeInterval = 60, source: @escaping () -> [PowerAssertion] = PowerAssertions.read) {
+        self.interval = interval; self.source = source
+    }
+
+    public func read(now: Date) -> [PowerAssertion] {
+        lock.lock(); defer { lock.unlock() }
+        // A second's slack, so a once-a-minute check that fires a little early still reads.
+        if let c = cached, case let age = now.timeIntervalSince(c.at), age >= 0, age < interval - 1 { return c.list }
+        let list = source()
+        cached = (list, now)
+        return list
+    }
+
+    public func invalidate() { lock.lock(); cached = nil; lock.unlock() }
+}
+
+/// A fresh look at one app, just before acting on it without being asked.
+public enum BusyNow {
+    /// `audio` is nil when Core Audio didn't answer. Then it counts as busy: better to ask later
+    /// than to quit something that's playing.
+    public static func isBusy(pids: [Int32], assertions: [PowerAssertion] = PowerAssertions.read(),
+                              audio: Set<Int32>?) -> Bool {
+        guard let audio else { return true }
+        let mine = Set(pids)
+        return !mine.isDisjoint(with: audio) || assertions.contains { mine.contains($0.pid) && ($0.preventsSleep || $0.isAudioOutput) }
     }
 }
 

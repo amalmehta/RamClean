@@ -63,6 +63,8 @@ sign $sparkle/Versions/B/Updater.app
 sign $sparkle
 # The model-training helper (it runs Create ML so RamClean itself never loads it).
 sign "$app/Contents/MacOS/RamClean Trainer"
+# The helper that keeps RamClean open.
+sign "$app/Contents/MacOS/RamClean Keeper"
 sign --entitlements App/RamClean.entitlements $app
 codesign --verify --deep --strict --verbose=2 $app
 

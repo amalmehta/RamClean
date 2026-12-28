@@ -92,21 +92,25 @@ public struct SuggestionPolicy {
 
 /// Rolling CPU averages per group, so a single spike doesn't count as "busy".
 public struct CPUHistory {
-    private var samples: [String: [Double]] = [:]
+    private var samples: [String: [(at: Date, cpu: Double)]] = [:]
     public var window: Int
+    /// Readings older than this don't count, so the average covers the same three minutes when
+    /// checks are further apart.
+    public static let maxAge: TimeInterval = 180
 
     public init(window: Int = 12) { self.window = window }
 
-    public mutating func record(_ groups: [AppGroup]) -> [String: Double] {
+    public mutating func record(_ groups: [AppGroup], now: Date = Date()) -> [String: Double] {
         var seen = Set<String>()
         for g in groups {
             seen.insert(g.id)
             var s = samples[g.id] ?? []
-            s.append(g.cpuPercent + g.hostedCPUPercent)
+            s.removeAll { now.timeIntervalSince($0.at) > Self.maxAge }
+            s.append((now, g.cpuPercent + g.hostedCPUPercent))
             if s.count > window { s.removeFirst(s.count - window) }
             samples[g.id] = s
         }
         samples = samples.filter { seen.contains($0.key) }
-        return samples.mapValues { $0.reduce(0, +) / Double($0.count) }
+        return samples.mapValues { $0.reduce(0) { $0 + $1.cpu } / Double($0.count) }
     }
 }

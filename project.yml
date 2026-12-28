@@ -18,7 +18,14 @@ targets:
   RamClean:
     type: application
     platform: macOS
-    sources: [App]
+    sources:
+      - App
+      # launchd's description of RamClean Keeper, registered by App/AlwaysOpen.swift.
+      - path: Keeper/com.amalmehta.RamClean.Keeper.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
     dependencies:
       - package: RamCleanCore
       - package: Sparkle
@@ -28,12 +35,18 @@ targets:
         codeSign: true
         copy:
           destination: executables
+      # Opens RamClean at login and again if it closes.
+      - target: RamClean Keeper
+        embed: true
+        codeSign: true
+        copy:
+          destination: executables
     info:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: RamClean
-        CFBundleShortVersionString: "1.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.1"
+        CFBundleVersion: "2"
         LSApplicationCategoryType: public.app-category.utilities
         LSMinimumSystemVersion: "14.0"
         NSHumanReadableCopyright: "© 2026 Amal Mehta"
@@ -53,6 +66,20 @@ targets:
         ENABLE_HARDENED_RUNTIME: NO
         GENERATE_INFOPLIST_FILE: NO
         COMBINE_HIDPI_IMAGES: YES
+  # Two small files and Foundation, nothing from RamCleanCore, so it stays tiny while it waits.
+  RamClean Keeper:
+    type: tool
+    platform: macOS
+    sources: [Keeper/main.swift, RamCleanCore/Sources/RamCleanCore/KeepAlive.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.amalmehta.RamClean.Keeper
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        ENABLE_HARDENED_RUNTIME: NO
+        SKIP_INSTALL: YES
   # Runs Create ML training for RamClean, then exits, so Create ML's memory and worker threads
   # never stay in the app. Same source as the package's RamCleanTrainer executable (used by tests).
   RamClean Trainer:

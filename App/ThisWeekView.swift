@@ -38,8 +38,8 @@ struct ThisWeekView: View {
             }
             .padding(20)
         }
-        // Recounted whenever the log gains an event (an answer, a cleanup, a reset).
-        .task(id: "\(lastWeek)-\(model.events.last?.id.uuidString ?? "")") {
+        // Recounted when the log gains an event that counts (an answer, a cleanup, a reset), not when apps open or close.
+        .task(id: "\(lastWeek)-\(model.events.last { !WeeklySummary.uncounted.contains($0.kind) }?.id.uuidString ?? "")") {
             summary = await model.weeklySummary(interval)
         }
         .confirmationDialog(resetting.map { "Forget what RamClean learned about \($0.name)?" } ?? "",

@@ -42,6 +42,13 @@ public struct ModelStatus: Codable, Equatable, Sendable {
 public final class DeadweightModel {
     public static let minExamples = 8
     public static let minPerClass = 3
+    /// The newest answers are kept, up to this many; older ones say less about you now. Each
+    /// launch reads and fingerprints them all.
+    public static let maxExamples = 1000
+    /// Trims once this many over, so the file isn't rewritten for every answer.
+    static let trimSlack = 100
+    /// Always keeps this many of the rarer answer, so a long run of quits can't push out every keep.
+    static let keepPerClass = 100
 
     public private(set) var examples: [TrainingExample] = []
     public private(set) var status = ModelStatus()
@@ -128,15 +135,24 @@ public final class DeadweightModel {
     public func add(_ example: TrainingExample) {
         lock.lock(); defer { lock.unlock() }
         examples.append(example)
-        if var line = try? HabitStore.encoder.encode(example) {
-            line.append(0x0A)
-            if let h = try? FileHandle(forWritingTo: fileURL) {
-                h.seekToEndOfFile(); h.write(line); try? h.close()
-            } else {
-                try? line.write(to: fileURL)
-            }
+        if examples.count > Self.maxExamples + Self.trimSlack {
+            examples = Self.trimmed(examples)
+            persist()
+        } else if let line = try? HabitStore.encoder.encode(example) {
+            SafeFile.append(line, to: fileURL)
         }
         refreshCounts()
+    }
+
+    static func trimmed(_ rows: [TrainingExample]) -> [TrainingExample] {
+        let newest = rows.count - maxExamples
+        var perClass: [Label: Int] = [:]
+        var keep = [Bool](repeating: false, count: rows.count)
+        for i in rows.indices.reversed() {
+            perClass[rows[i].label, default: 0] += 1
+            keep[i] = i >= newest || perClass[rows[i].label]! <= keepPerClass
+        }
+        return zip(rows, keep).filter(\.1).map(\.0)
     }
 
     /// The quit you answered never happened (you cancelled the app's save dialog, say), so
@@ -298,6 +314,6 @@ public final class DeadweightModel {
         for e in examples {
             if let line = try? HabitStore.encoder.encode(e) { data.append(line); data.append(0x0A) }
         }
-        try? data.write(to: fileURL, options: .atomic)
+        SafeFile.replace(fileURL, with: data)
     }
 }

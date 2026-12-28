@@ -164,8 +164,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     /// The system moves an attachment's file into its own store, so each send gets a fresh copy.
     private static func attachments(_ art: Art) -> [UNNotificationAttachment] {
-        guard let src = Bundle.main.url(forResource: art.rawValue, withExtension: "png") else { return [] }
-        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(art.rawValue).png")
+        guard let src = Bundle.main.url(forResource: art.rawValue, withExtension: "jpg") else { return [] }
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(art.rawValue).jpg")
         guard (try? FileManager.default.copyItem(at: src, to: copy)) != nil,
               let a = try? UNNotificationAttachment(identifier: art.rawValue, url: copy) else { return [] }
         return [a]

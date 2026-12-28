@@ -38,6 +38,10 @@ final class Updater: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     func checkForUpdates() { controller?.checkForUpdates(nil) }
 
+    nonisolated func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
+        MainActor.assumeIsolated { AlwaysOpen.shared.updaterIsRelaunching() }
+    }
+
     nonisolated func feedURLString(for updater: SPUUpdater) -> String? {
         ProductConfig.ramClean.appcastURL.absoluteString
     }

@@ -10,18 +10,21 @@ import SystemConfiguration
 final class AppModel: ObservableObject {
     static let shared = AppModel()
 
-    @Published private(set) var system: SystemSnapshot?
-    @Published private(set) var assessments: [Assessment] = []
+    // These change on every check. They only redraw the UI while some of it is on screen;
+    // otherwise it catches up when it's next shown (`watchVisibility`).
+    private(set) var system: SystemSnapshot? { willSet { uiWillChange() } }
+    private(set) var assessments: [Assessment] = [] { willSet { uiWillChange() } }
+    /// The menu bar item, always on screen, so it watches only what it shows.
+    let menuBar = MenuBarStatus()
     @Published private(set) var modelStatus = ModelStatus()
     @Published private(set) var events: [HabitEvent] = []
-    @Published private(set) var habits: [AppHabit] = []
     @Published private(set) var awaitingForceQuit: Set<String> = []
     /// Apps asked to quit that haven't exited yet, so their Quit button can show progress.
     @Published private(set) var quitting: Set<String> = []
     /// Apps whose memory has swelled since they started, by key: restarting frees the growth.
-    @Published private(set) var grown: [String: MemoryGrowth.Growth] = [:]
+    private(set) var grown: [String: MemoryGrowth.Growth] = [:] { willSet { if newValue != grown { uiWillChange() } } }
     /// Days until the disk reaches its alert line at the current rate, when it's shrinking.
-    @Published private(set) var diskFullInDays: Double?
+    private(set) var diskFullInDays: Double? { willSet { if newValue != diskFullInDays { uiWillChange() } } }
     /// Suggestions and alerts are held until then (from the menu bar: a call, a presentation).
     @Published private(set) var pausedUntil: Date? = UserDefaults.standard.object(forKey: AppModel.pausedKey) as? Date
     var notificationsPaused: Bool { pausedUntil.map { $0 > Date() } ?? false }
@@ -110,6 +113,14 @@ final class AppModel: ObservableObject {
     /// when the next is due is skipped, so a busy Mac only makes checks later, never pile up.
     private let samplingQueue = DispatchQueue(label: "com.amalmehta.RamClean.sampling", qos: .background)
     private var sampling = false
+    /// Read on `samplingQueue`: audio changes are pushed to us, sleep assertions read once a minute.
+    private let audio = AudioMonitor(), assertions = AssertionCache()
+    /// Checking one last time that an app isn't busy before suggesting it.
+    private var confirming = false
+    /// Held for as long as RamClean runs.
+    private var awake: NSObjectProtocol?
+    private var calm = false
+    private var uiStale = false, wasVisible = false
     private var timer: Timer?
     /// Screen locked, display asleep, or another user switched in: checks relax to once a minute.
     private var screenLocked = false, screensAsleep = false, sessionInactive = false
@@ -174,6 +185,7 @@ final class AppModel: ObservableObject {
         notifier.setUp()
         observeWorkspace()
         observePresence()
+        watchVisibility()
         watchMemoryPressure()
         if let app = NSWorkspace.shared.frontmostApplication {
             frontmost = (Self.key(app), Self.name(app))
@@ -181,6 +193,10 @@ final class AppModel: ObservableObject {
         }
         // The model trained last time is reused when there are no new answers since.
         if model.restoredFromDisk { modelStatus = model.status } else { retrain() }
+        // Hidden, RamClean would be put in App Nap: lowest priority and late timers, so on a busy Mac
+        // checks came minutes apart. The Mac can still sleep.
+        awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                                      reason: "Watching memory")
         tick()
         scheduleTimer()
         observers.append(NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
@@ -192,7 +208,8 @@ final class AppModel: ObservableObject {
     /// tolerance so macOS can fire it together with other wake-ups (`CheckSchedule`).
     private func scheduleTimer() {
         timer?.invalidate()
-        let schedule = CheckSchedule(every: prefs.checkInterval, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, away: away)
+        let schedule = CheckSchedule(every: prefs.checkInterval, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, away: away,
+                                     calm: calm && !uiVisible)
         let t = Timer(timeInterval: schedule.interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
@@ -230,9 +247,54 @@ final class AppModel: ObservableObject {
     /// this itself on a warning; doing it again is cheap and harmless.)
     private func watchMemoryPressure() {
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
-        source.setEventHandler { MemoryFootprint.returnFreePages() }
+        source.setEventHandler { [weak self] in
+            MemoryFootprint.returnFreePages()
+            // Checks may be 30 s apart when things were calm; they aren't now.
+            Task { @MainActor in
+                guard let self else { return }
+                self.setCalm(false)
+                self.tick()
+            }
+        }
         source.activate()
         pressureSource = source
+    }
+
+    private func setCalm(_ now: Bool) {
+        guard now != calm else { return }
+        calm = now
+        scheduleTimer()
+    }
+
+    // MARK: - Redrawing only what's seen
+
+    /// One of RamClean's windows, or the menu bar panel, is at least partly on screen.
+    private var uiVisible: Bool {
+        NSApp.windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) && !$0.className.contains("StatusBar") }
+    }
+
+    private func uiWillChange() {
+        if uiVisible { objectWillChange.send() } else { uiStale = true }
+    }
+
+    /// Catches the UI up, and checks at once, when a window or the menu bar panel comes on screen.
+    private func watchVisibility() {
+        for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let visible = self.uiVisible
+                    if visible != self.wasVisible {
+                        self.wasVisible = visible
+                        if self.calm { self.scheduleTimer() }
+                    }
+                    guard visible, self.uiStale else { return }
+                    self.uiStale = false
+                    self.objectWillChange.send()
+                    self.tick()
+                }
+            })
+        }
     }
 
     // MARK: - Sampling
@@ -246,16 +308,17 @@ final class AppModel: ObservableObject {
             RunningAppInfo(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier, name: $0.localizedName ?? "",
                            bundlePath: $0.bundleURL?.path, isRegular: $0.activationPolicy == .regular)
         }
-        let systemSampler = systemSampler, processSampler = processSampler, activeWork = activeWork
+        let systemSampler = systemSampler, processSampler = processSampler, activeWork = activeWork, audioMonitor = audio, assertions = assertions
         samplingQueue.async {
             let snapshot = systemSampler.sample()
-            let processes = processSampler.sample()
-            let groups = AppGrouper.group(processes, apps: running)
-            let audio = AudioActivity.pidsPlayingAudio()
+            let tree = ProcessTree(processSampler.sample())
+            let groups = AppGrouper.group(tree, apps: running)
+            let now = Date()
+            let audio = audioMonitor.pids(now: now)
             // Which apps are mid-build, running an agent, playing sound or keeping the Mac awake:
             // worked out here, once per check, so judging on the main thread only looks it up.
-            let busy = activeWork.update(groups: groups, processes: processes, assertions: PowerAssertions.read(),
-                                         audioPIDs: audio, now: Date())
+            let busy = activeWork.update(groups: groups, tree: tree, assertions: assertions.read(now: now),
+                                         audioPIDs: audio, now: now)
             Task { @MainActor in self.assess(snapshot, groups, audio: audio, busy: busy) }
         }
     }
@@ -264,7 +327,7 @@ final class AppModel: ObservableObject {
         sampling = false
         let now = Date()
         creditForeground(now: now)
-        let averages = cpuHistory.record(groups)
+        let averages = cpuHistory.record(groups, now: now)
         let assessor = Assessor(prefs: prefs, frontmostKey: frontmost?.key, selfBundleID: Bundle.main.bundleIdentifier,
                                 audioPIDs: audio, activeWork: busy, cpuAverages: averages, now: now)
         let store = habitStore, model = model
@@ -272,6 +335,8 @@ final class AppModel: ObservableObject {
         let result = assessor.assess(groups, stats: { store.stats(for: $0, now: now, days: days) }, score: { model.score($0) })
 
         system = snapshot
+        menuBar.update(snapshot)
+        setCalm(CheckSchedule.isCalm(snapshot, prefs: prefs))
         assessments = result
         for a in result { lastAssessed[a.group.habitKey] = a }
         // A "Quit?" already on screen is wrong once the app gets busy: take it back.
@@ -287,10 +352,6 @@ final class AppModel: ObservableObject {
         let floor = Int64(Double(snapshot.diskTotal) * (1 - prefs.diskAlertUsedPercent / 100))
         diskFullInDays = diskHistory.daysUntil(free: floor, now: now)
         if !notificationsPaused { checkDiskForecast(snapshot, now: now) }
-        // Each app's average once, then sort: working it out inside the comparison cost about
-        // 46,000 date strings a check with 215 apps, most of RamClean's own CPU (2026-12-07).
-        let daily = habitStore.habits.mapValues { store.stats(for: $0.key, now: now, days: days).avgDailyMinutes14d }
-        habits = habitStore.habits.values.sorted { daily[$0.key, default: 0] > daily[$1.key, default: 0] }
         for (r, outcome) in kills.expire(now: now) { resolve(r, outcome, at: now) }
         habitStore.saveIfDue(now: now)
         if relief.due(now: now) { DispatchQueue.global(qos: .background).async { MemoryFootprint.returnFreePages() } }
@@ -299,9 +360,9 @@ final class AppModel: ObservableObject {
         guard !notificationsPaused else { return }
         checkWeeklySummary(now: now)
         let policy = SuggestionPolicy(prefs: prefs)
-        if let pick = policy.pick(from: result, system: snapshot, lastNotified: lastNotified,
+        if !confirming, let pick = policy.pick(from: result, system: snapshot, lastNotified: lastNotified,
                                   lastAnyNotification: lastAnyNotification, now: now) {
-            suggest(pick, now: now)
+            confirmThenSuggest(pick)
         }
         checkThresholds(snapshot, result, now: now)
         checkAutoClean(snapshot, result, now: now)
@@ -453,6 +514,23 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: - Suggestions and answers
+
+    /// Audio and sleep assertions may be up to a minute old, so look once more before asking.
+    private func confirmThenSuggest(_ a: Assessment) {
+        confirming = true
+        Task {
+            let busy = await isBusyNow(a.group.pids)
+            confirming = false
+            if busy { assertions.invalidate(); return } // the next check marks it busy
+            guard !notificationsPaused, !Self.runningApps(a.group.habitKey).isEmpty else { return }
+            suggest(a, now: Date())
+        }
+    }
+
+    private func isBusyNow(_ pids: [Int32]) async -> Bool {
+        let audio = audio
+        return await Task.detached(priority: .utility) { BusyNow.isBusy(pids: pids, audio: audio.fresh()) }.value
+    }
 
     private func suggest(_ a: Assessment, now: Date) {
         lastNotified[a.group.habitKey] = now
@@ -777,13 +855,15 @@ final class AppModel: ObservableObject {
 
     private var retrainScheduled = false
 
-    /// Retrains a little later, once, however many answers arrive meanwhile, so training
-    /// doesn't compete for CPU and memory with an app that's busy quitting.
+    private var lastTrained: Date?
+
+    /// Retrains later, once, however many answers arrive meanwhile (`TrainingSchedule`).
     private func scheduleRetrain() {
         guard !retrainScheduled else { return }
         retrainScheduled = true
+        let delay = TrainingSchedule.delay(answers: model.examples.count, lastTrained: lastTrained, now: Date())
         Task {
-            try? await Task.sleep(for: .seconds(15))
+            try? await Task.sleep(for: .seconds(delay))
             retrainScheduled = false
             retrain(qos: .background)
         }
@@ -793,6 +873,7 @@ final class AppModel: ObservableObject {
     /// the model it saved. Create ML never runs in RamClean, so its memory and threads don't stay.
     func retrain(qos: DispatchQoS.QoSClass = .utility) {
         isTraining = true
+        lastTrained = Date()
         let model = model
         let helper = Bundle.main.url(forAuxiliaryExecutable: "RamClean Trainer")
         DispatchQueue.global(qos: qos).async {
@@ -859,6 +940,7 @@ final class AppModel: ObservableObject {
         let apps = Self.runningApps(key)
         guard !apps.isEmpty, !quitting.contains(key), !apps.contains(where: \.isActive) else { return false }
         if await Self.anyUnsavedDocuments(apps.map(\.processIdentifier)) { return false }
+        if await isBusyNow(a.group.pids) { return false }
         // You may have switched to it while the unsaved check ran.
         let still = Self.runningApps(key)
         guard !still.isEmpty, !still.contains(where: \.isActive), frontmost?.key != key else { return false }
@@ -1201,7 +1283,8 @@ final class AppModel: ObservableObject {
     /// Called after every check: refreshes the state, and re-checks the key with Lemon Squeezy
     /// when it's due (daily, or hourly while offline).
     private func updateLicence() {
-        licence = licensing.state()
+        let state = licensing.state()
+        if state != licence { licence = state }
         guard licensing.needsCheck(), !checkingLicence else { return }
         Task { await checkLicence() }
     }
@@ -1257,11 +1340,11 @@ final class AppModel: ObservableObject {
 
     // MARK: - This week
 
-    /// Adds up a week of the habit log. Reads the whole events file, so it runs off the main thread.
+    /// Adds up a week of the habit log. Goes through the whole events file, so it runs off the main thread.
     func weeklySummary(_ interval: DateInterval) async -> WeeklySummary {
         let directory = dataDirectory
         return await Task.detached(priority: .utility) {
-            WeeklySummary.make(events: HabitStore.allEvents(in: directory), interval: interval)
+            WeeklySummary.make(events: HabitStore.summaryEvents(in: directory), interval: interval)
         }.value
     }
 
@@ -1295,7 +1378,6 @@ final class AppModel: ObservableObject {
     func clearHabits() {
         habitStore.clear()
         kills.clear()
-        habits = []
         events = []
     }
 
@@ -1323,6 +1405,19 @@ final class AppModel: ObservableObject {
     }
     private static func savePrefs(_ p: Preferences) {
         if let data = try? JSONEncoder().encode(p) { UserDefaults.standard.set(data, forKey: prefsKey) }
+    }
+}
+
+/// What the menu bar item shows. Changes only when that does.
+@MainActor
+final class MenuBarStatus: ObservableObject {
+    @Published private(set) var percent = 0
+    @Published private(set) var tight = false
+
+    func update(_ s: SystemSnapshot) {
+        let p = Int(s.memoryUsedFraction * 100), t = s.pressure != .normal
+        if p != percent { percent = p }
+        if t != tight { tight = t }
     }
 }
 

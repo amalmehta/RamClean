@@ -90,6 +90,11 @@ public enum AppGrouper {
     }
 
     public static func group(_ processes: [ProcessSnapshot], apps: [RunningAppInfo]) -> [AppGroup] {
+        group(ProcessTree(processes), apps: apps)
+    }
+
+    public static func group(_ tree: ProcessTree, apps: [RunningAppInfo]) -> [AppGroup] {
+        let processes = tree.processes
         var appByPID: [Int32: RunningAppInfo] = [:]
         var appByPath: [String: RunningAppInfo] = [:]
         for app in apps {
@@ -99,6 +104,7 @@ public enum AppGrouper {
 
         var groups: [String: AppGroup] = [:]
         var keyByPID: [Int32: String] = [:]
+        keyByPID.reserveCapacity(processes.count)
 
         for proc in processes {
             let bundle = bundlePath(for: proc.path)
@@ -134,11 +140,10 @@ public enum AppGrouper {
         }
 
         // Attach terminal work to the app that hosts it: Terminal → login → zsh → claude.
-        let byPID = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
         for proc in processes where proc.hasTTY && !shells.contains(proc.name) {
             var cursor = proc.ppid
             for _ in 0..<32 {
-                guard cursor > 1, let parent = byPID[cursor] else { break }
+                guard cursor > 1, let parent = tree.index(cursor).map({ processes[$0] }) else { break }
                 if let key = keyByPID[parent.pid], let host = groups[key], host.kind == .app || host.kind == .menuBar {
                     if !host.hostedCommands.contains(proc.name) { groups[key]!.hostedCommands.append(proc.name) }
                     groups[key]!.hostedCPUPercent += proc.cpuPercent

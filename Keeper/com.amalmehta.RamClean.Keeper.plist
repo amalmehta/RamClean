@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.amalmehta.RamClean.Keeper</string>
+	<key>BundleProgram</key>
+	<string>Contents/MacOS/RamClean Keeper</string>
+	<key>AssociatedBundleIdentifiers</key>
+	<string>com.amalmehta.RamClean</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<!-- Restarted if it fails, not once it exits with 0 (you quit RamClean on purpose). -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ProcessType</key>
+	<string>Background</string>
+</dict>
+</plist>

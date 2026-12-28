@@ -60,10 +60,11 @@ func render(_ art: Art) -> Data {
     symbol.draw(in: rect)
 
     NSGraphicsContext.restoreGraphicsState()
-    return rep.representation(using: .png, properties: [:])!
+    // JPEG: the pictures have no transparency, and as PNGs their gradients took 20 times the space.
+    return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85])!
 }
 
 let dir = URL(fileURLWithPath: "App/NotificationArt", isDirectory: true)
 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-for art in arts { try render(art).write(to: dir.appendingPathComponent("\(art.name).png")) }
+for art in arts { try render(art).write(to: dir.appendingPathComponent("\(art.name).jpg")) }
 print("Wrote \(arts.count) icons to App/NotificationArt")

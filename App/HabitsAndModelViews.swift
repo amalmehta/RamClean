@@ -18,11 +18,13 @@ struct HabitsView: View {
 
     var body: some View {
         let now = Date()
-        let rows = model.habits.map { h -> Row in
-            let s = model.habitStore.stats(for: h.key, now: now)
+        let days = model.habitStore.recentDays(now)
+        let rows = model.habitStore.habits.values.map { h -> Row in
+            let s = model.habitStore.stats(for: h.key, now: now, days: days)
             return Row(id: h.key, name: h.name, today: s.foregroundMinutesToday, avg: s.avgDailyMinutes14d, days: s.daysUsed14d,
                        lastUsed: s.minutesSinceActive, kept: s.timesKept, quit: s.timesQuit, regrets: s.regrets)
         }
+        .sorted { ($0.avg, $1.name) > ($1.avg, $0.name) }
         VStack(alignment: .leading, spacing: 0) {
             Text("How long each app is in front while you're at the Mac, over the last 14 days. Kept / quit are your answers to RamClean.")
                 .font(.callout).foregroundStyle(.secondary).padding([.horizontal, .top], 20).padding(.bottom, 10)

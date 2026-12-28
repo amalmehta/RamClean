@@ -105,6 +105,9 @@ public final class HabitStore {
         if let data = try? Data(contentsOf: habitsURL),
            let decoded = try? Self.decoder.decode([String: AppHabit].self, from: data) {
             habits = decoded
+        } else if FileManager.default.fileExists(atPath: habitsURL.path) {
+            // Damaged or unreadable: the next save would replace it with an empty log.
+            SafeFile.setAside(habitsURL, now: now)
         }
         loadRecentEvents()
     }
@@ -177,14 +180,7 @@ public final class HabitStore {
         let event = HabitEvent(date: now, kind: kind, key: key, name: name, detail: detail, bytes: bytes)
         recentEvents.append(event)
         if recentEvents.count > Self.maxRecent { recentEvents.removeFirst(recentEvents.count - Self.maxRecent) }
-        if var line = try? Self.encoder.encode(event) {
-            line.append(0x0A)
-            if let h = try? FileHandle(forWritingTo: eventsURL) {
-                h.seekToEndOfFile(); h.write(line); try? h.close()
-            } else {
-                try? line.write(to: eventsURL)
-            }
-        }
+        if let line = try? Self.encoder.encode(event) { SafeFile.append(line, to: eventsURL) }
     }
 
     private func writeMeta() {
@@ -240,8 +236,10 @@ public final class HabitStore {
                 habits[k]!.launchesByDay = habits[k]!.launchesByDay.filter { $0.key >= cut }
             }
         }
-        if let data = try? Self.encoder.encode(habits) { try? data.write(to: habitsURL, options: .atomic) }
-        dirty = false; answered = false; lastSaved = now
+        lastSaved = now
+        // Still unsaved if the write fails (a full disk): the next save tries again.
+        guard let data = try? Self.encoder.encode(habits), SafeFile.replace(habitsURL, with: data) else { return }
+        dirty = false; answered = false
     }
 
     public func clear() {
@@ -253,14 +251,41 @@ public final class HabitStore {
     }
 
     private func loadRecentEvents() {
-        guard let data = try? Data(contentsOf: eventsURL) else { return }
+        guard let data = try? Data(contentsOf: eventsURL, options: .mappedIfSafe) else { return }
         // Keep the log from growing without bound: rewrite to the newest half past 5 MB.
-        var lines = data.split(separator: 0x0A)
-        if data.count > 5_000_000 {
-            lines = Array(lines.suffix(lines.count / 2))
-            try? Data(lines.joined(separator: [0x0A]) + [0x0A]).write(to: eventsURL, options: .atomic)
+        if data.count > 5_000_000, let cut = data[(data.count / 2)...].firstIndex(of: 0x0A) {
+            SafeFile.replace(eventsURL, with: Data(data[(cut + 1)...]))
         }
-        recentEvents = lines.suffix(Self.maxRecent).compactMap { try? Self.decoder.decode(HabitEvent.self, from: Data($0)) }
+        recentEvents = Self.lastLines(of: data, Self.maxRecent).compactMap { try? Self.decoder.decode(HabitEvent.self, from: $0) }
+    }
+
+    /// The last `n` non-empty lines, found from the end so the rest of the file isn't read.
+    static func lastLines(of data: Data, _ n: Int) -> [Data] {
+        var lines: [Data] = []
+        var end = data.endIndex
+        while end > data.startIndex, lines.count < n {
+            let start = data[..<end].lastIndex(of: 0x0A).map { $0 + 1 } ?? data.startIndex
+            if start < end { lines.append(Data(data[start..<end])) }
+            end = max(start - 1, data.startIndex)
+        }
+        return lines.reversed()
+    }
+
+    /// The events `WeeklySummary` counts. Apps opening and closing, and alerts, are about 95% of
+    /// the log; their lines are skipped by their kind without being decoded.
+    public static func summaryEvents(in directory: URL) -> [HabitEvent] {
+        guard let data = try? Data(contentsOf: directory.appendingPathComponent("events.jsonl"), options: .mappedIfSafe) else { return [] }
+        let marker = Array("\"kind\":\"".utf8), skipped = WeeklySummary.uncounted.map { Array(($0.rawValue + "\"").utf8) }
+        return data.withUnsafeBytes { (all: UnsafeRawBufferPointer) in
+            all.split(separator: 0x0A).compactMap { slice in
+                let line = UnsafeRawBufferPointer(rebasing: slice)
+                if let hit = memmem(line.baseAddress!, line.count, marker, marker.count) {
+                    let from = line.baseAddress!.distance(to: hit) + marker.count, left = line.count - from
+                    if skipped.contains(where: { $0.count <= left && memcmp(line.baseAddress! + from, $0, $0.count) == 0 }) { return nil }
+                }
+                return try? decoder.decode(HabitEvent.self, from: Data(line))
+            }
+        }
     }
 
     /// Every event still in events.jsonl, oldest first: more than `recentEvents` keeps, for

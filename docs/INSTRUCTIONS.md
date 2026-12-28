@@ -16,11 +16,17 @@
 open build/RamClean.app
 ```
 
-The script generates `RamClean.xcodeproj` from `project.yml`, builds a Release copy and puts it at `build/RamClean.app`. Drag it into `/Applications` if you want to keep it there.
+The script generates `RamClean.xcodeproj` from `project.yml`, builds a Release copy and puts it at `build/RamClean.app`.
+
+To install it and have it stay open, run this instead. It puts RamClean in `/Applications` (replacing the copy there), opens it and turns on **Always open**:
+
+```bash
+./scripts/build.sh --install
+```
 
 ### Keep Accessibility access across rebuilds
 
-By default each build is signed ad hoc, which gives it a new identity, so macOS forgets that you allowed RamClean Accessibility access and the Settings row goes back to "Allow Accessibility…". To stop that, make a signing certificate once. The build script uses it automatically when it's there.
+If you have an Apple Development certificate (Xcode makes one when you sign in), the build script signs with it and access is kept. Without one, each build is signed ad hoc, which gives it a new identity, so macOS forgets that you allowed RamClean Accessibility access and the Settings row goes back to "Allow Accessibility…". To stop that, make a signing certificate once. The build script uses it automatically when it's there.
 
 1. Open Keychain Access and choose **Keychain Access › Certificate Assistant › Create a Certificate…**.
 2. Name it exactly `RamClean Development`, set **Identity Type** to **Self Signed Root** and **Certificate Type** to **Code Signing**, then click **Create**.
@@ -35,7 +41,7 @@ The first build downloads [Sparkle](https://sparkle-project.org) (auto-updates) 
 
 To build the signed, notarized DMG you sell, see `./scripts/release.sh` and [GO-LIVE.md](GO-LIVE.md).
 
-The first time it runs, a short **Set up RamClean** sheet offers Open at login (RamClean only learns while it's running), shows whether notifications are on, and offers Accessibility access for spotting unsaved changes. All three are in Settings later. macOS also asks whether RamClean may send notifications. Click **Allow**, or suggestions can only appear in the window and the menu bar. You can change this later in System Settings → Notifications → RamClean.
+The first time it runs, a short **Set up RamClean** sheet offers Always open (RamClean only learns while it's running), shows whether notifications are on, and offers Accessibility access for spotting unsaved changes. All three are in Settings later. macOS also asks whether RamClean may send notifications. Click **Allow**, or suggestions can only appear in the window and the menu bar. You can change this later in System Settings → Notifications → RamClean.
 
 ## Run the tests
 
@@ -49,9 +55,15 @@ To time a real disk scan of your home folder, step by step:
 cd RamCleanCore && RAMCLEAN_BENCH=1 swift test --filter ScanBenchmark
 ```
 
-The 133 tests (4 opt-in benchmarks are skipped) cover automatic cleaning (when it runs, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, Create ML training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
+The 171 tests (4 opt-in benchmarks are skipped) cover automatic cleaning (when it runs, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, Create ML training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
 
 ## Using it
+
+**Always open.** With this on (setup sheet, or Settings → General), a small helper called RamClean Keeper opens RamClean at login, and again within seconds if it crashes or something else closes it, including Quit in the Dock. ⌘Q only closes the windows. To really quit, use the power button in the menu bar panel or ⌥⌘Q: it then stays closed until you open it or log in again. RamClean has to be in an Applications folder. If it keeps failing to start, the Keeper waits longer between tries, up to 5 minutes. To see what it did:
+
+```bash
+log show --last 1d --info --predicate 'subsystem == "com.amalmehta.RamClean"'
+```
 
 **Menu bar.** The chip icon shows how much memory is in use. Click it to see memory, the apps that look like deadweight (or the biggest apps when nothing does), a **Quit** button for each, and links to the window and Settings.
 
@@ -127,7 +139,7 @@ Menu bar apps, command-line tools and background processes are listed in a colla
 **Model.** Shows the model's training state, how many answers it has (and how many came from quitting apps yourself), how much of the score it controls, and your recent answers. Buttons: **Retrain now** and **Reset model…**.
 
 **Settings (⌘,)**
-- **General:** open at login, notifications on/off, test notification, **Clean up automatically**, how long an app must sit idle, how often build folders are cleared, check interval, Force Quit delay.
+- **General:** always open, notifications on/off, test notification, **Clean up automatically**, how long an app must sit idle, how often build folders are cleared, check interval, Force Quit delay.
 - **Thresholds:** when to suggest apps (memory trigger, minimum app size, CPU hog level, deadweight score, cooldowns), threshold alerts (memory, CPU and how long, disk, reminder interval), and what counts as unused (not opened for N days) versus active work (touched within N days).
 - **Protection:** recent-use window, busy work tools and their CPU level, menu bar utilities, always-keep list, and the editable list of work tools (bundle IDs; `com.jetbrains.*` matches a prefix).
 - **Data:** where data lives, Show in Finder, clear habit history, reset preferences.

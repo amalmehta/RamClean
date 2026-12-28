@@ -30,7 +30,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Timer["Check timer, every 15 s"] --> Model["App model"]
+    Timer["Check timer, every 15–60 s"] --> Model["App model"]
     Model --> PS["Process sampler"]
     Model --> SS["System sampler"]
     Model --> AU["Audio activity"]
@@ -60,7 +60,7 @@ flowchart TD
 | App model | `App/AppModel.swift` | Runs the timer, samples off the main thread, judges apps, quits them, records answers and retrains the model. |
 | Process sampler | `RamCleanCore/Sources/RamCleanCore/ProcessSampler.swift` | Reads every process you own through libproc: parent, name, path, memory footprint and CPU %. |
 | System sampler | `RamCleanCore/Sources/RamCleanCore/SystemSampler.swift` | Reads memory used, memory pressure, swap, total CPU and free disk. |
-| Audio activity | `RamCleanCore/Sources/RamCleanCore/AudioActivity.swift` | Asks Core Audio which processes are playing sound. |
+| Audio activity | `RamCleanCore/Sources/RamCleanCore/AudioActivity.swift` | Knows which processes are playing sound, from Core Audio's notices. |
 | App grouper | `RamCleanCore/Sources/RamCleanCore/AppGrouper.swift` | Folds helper processes into their app and links terminal commands to the app hosting them. |
 | Active-work check | `RamCleanCore/Sources/RamCleanCore/ActiveWork.swift` | Marks an app busy when it is building, running Claude Code tasks, playing audio or keeping the Mac awake. |
 | Habit log | `RamCleanCore/Sources/RamCleanCore/HabitStore.swift` | Stores time in front per day, launches and your answers, plus an event diary. |
@@ -172,10 +172,10 @@ The same file spots apps whose memory has at least doubled, and grown by at leas
 
 The input: Google Chrome has sat in the background for three hours, using 2 GB, while memory is 85% full.
 
-1. **The timer fires.** `AppModel.scheduleTimer` (`App/AppModel.swift`) runs `tick` every 15 seconds (`Preferences.checkInterval`), or every 60 seconds in Low Power Mode or while you're away (`CheckSchedule`), with 10% tolerance so macOS can fire it alongside other wake-ups. `tick` skips the check if the last one is still sampling.
+1. **The timer fires.** `AppModel.scheduleTimer` (`App/AppModel.swift`) runs `tick` every 15 seconds (`Preferences.checkInterval`), every 30 while memory and CPU are calm and no RamClean window is showing, or every 60 in Low Power Mode or while you're away (`CheckSchedule`), with 10% tolerance so macOS can fire it alongside other wake-ups. `tick` skips the check if the last one is still sampling.
 2. **Sample off the main thread.** On `samplingQueue`, `tick` calls `SystemSampler.sample` (memory 85%, pressure, disk) and `ProcessSampler.sample` (every Chrome process with its footprint and CPU %).
 3. **Group.** `AppGrouper.group` (`AppGrouper.swift`) folds every "Google Chrome Helper" into one `AppGroup` keyed by `Google Chrome.app`, adding up memory and CPU. Chrome has a Dock icon, so its kind is `.app`.
-4. **Busy check.** `AudioActivity.pidsPlayingAudio` and `PowerAssertions.read` feed `ActiveWorkTracker.update` (`ActiveWork.swift`). Chrome has no build tool, no agent, no audio and no sleep assertion, so it isn't busy.
+4. **Busy check.** `AudioMonitor.pids` and `AssertionCache.read` feed `ActiveWorkTracker.update` (`ActiveWork.swift`). Chrome has no build tool, no agent, no audio and no sleep assertion, so it isn't busy.
 5. **Judge on the main thread.** `AppModel.assess` credits foreground time (`creditForeground`) and updates `CPUHistory.record`. It then runs `Assessor.assess` (`Assessor.swift`). For Chrome, `HabitStore.stats` gives 180 minutes idle and its 14-day usage, and `FeatureVector.make` builds the 12 numbers.
 6. **Protection.** `ProtectionRules.reason` (`Protection.swift`) finds nothing: Chrome isn't frontmost, isn't on the always-keep list, hosts no terminal work and was last used more than 20 minutes ago.
 7. **Score.** `DeadweightModel.score` (`DeadweightModel.swift`) computes `HeuristicScorer.score`. If the model is trained, it also asks it for a probability, passing Chrome's ID or `_other`, and blends the two. A score of 0.7 or more gives the verdict `.deadweight`.
@@ -184,7 +184,7 @@ The input: Google Chrome has sat in the background for three hours, using 2 GB, 
 10. **You tap Quit.** `Notifier.userNotificationCenter(_:didReceive:)` calls `AppModel.handle(.quit)`, which calls `AppModel.quit`. That checks for unsaved windows through Accessibility (`hasUnsavedDocuments` reads `kAXEditedAttribute`) and asks first if there are any. Then it calls `terminate()` on each Chrome instance.
 11. **Record the answer.** In the same task, `KillLedger.recordKill` starts the 30-minute follow-up. `AppModel.record` adds a `deadweight` example to `training.jsonl` via `DeadweightModel.add`. `HabitStore.recordDecision(.quitBySuggestion)` updates Chrome's answer history. `watchQuit` offers Force Quit if Chrome stops answering for 3 seconds in a row, or is still running after 10 seconds.
 12. **Chrome exits.** The workspace terminate observer in `observeWorkspace` calls `KillLedger.noteTerminated`, then `announceQuit`, which sends "Quit Google Chrome" with the memory freed and a Relaunch button (`Notifier.quitDone`).
-13. **Retrain.** `scheduleRetrain` waits 15 seconds, then `retrain` calls `DeadweightModel.train(helper:)` on a background queue. That starts RamClean Trainer (`Contents/MacOS/RamClean Trainer`), which fits the model, saves it compiled with its FNV-1a digest and exits; RamClean then loads it with `reload`.
+13. **Retrain.** `scheduleRetrain` waits 15 seconds (or, with 100 or more answers, until 15 minutes after the last training), then `retrain` calls `DeadweightModel.train(helper:)` on a background queue. That starts RamClean Trainer (`Contents/MacOS/RamClean Trainer`), which fits the model, saves it compiled with its FNV-1a digest and exits; RamClean then loads it with `reload`.
 14. **The 30 minutes close.** If you reopen Chrome in time, `AppModel.launched` gets `.relaunched` from `KillLedger.noteLaunch`. `resolve` then logs a regret and calls `DeadweightModel.relabelLatest(... to: .keep)`, so the model learns you wanted it. If you don't, `KillLedger.expire` on a later check returns `.stayedClosed`, which confirms the `deadweight` label. If Chrome never quit, the outcome is `.neverQuit` and `DeadweightModel.removeLatest` takes the answer back.
 
 ## Where this came from

@@ -95,8 +95,12 @@ final class EfficiencyTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.2)
         let before = sampler.sample().first { $0.pid == child.processIdentifier }
         XCTAssertTrue(["sh", "bash"].contains(before?.name ?? ""), "/bin/sh runs as bash on macOS")
-        Thread.sleep(forTimeInterval: 1.0)
-        let after = sampler.sample().first { $0.pid == child.processIdentifier }
+        // Usually within a second; a busy Mac can take several to get to the `exec`.
+        var after = before
+        for _ in 0..<80 where after?.name != "yes" {
+            Thread.sleep(forTimeInterval: 0.25)
+            after = sampler.sample().first { $0.pid == child.processIdentifier }
+        }
         XCTAssertEqual(after?.name, "yes")
         XCTAssertEqual(after?.path, "/usr/bin/yes")
     }

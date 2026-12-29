@@ -183,8 +183,8 @@ final class LighterChecksTests: XCTestCase {
         for i in 0..<620 { store.log(.launched, key: "k\(i)", name: "n", at: t0 + Double(i)) }
         let again = HabitStore(directory: dir)
         XCTAssertEqual(again.recentEvents.map(\.key), (120..<620).map { "k\($0)" })
-        XCTAssertEqual(HabitStore.lastLines(of: Data("a\n\nb\nc".utf8), 2), [Data("b".utf8), Data("c".utf8)])
-        XCTAssertEqual(HabitStore.lastLines(of: Data(), 2), [])
+        XCTAssertEqual(HabitStore.recentLines(of: Data("a\n\nb\nc".utf8), 2), [Data("b".utf8), Data("c".utf8)])
+        XCTAssertEqual(HabitStore.recentLines(of: Data(), 2), [])
     }
 
     func testAnswersAreCappedKeepingTheRarerKind() {

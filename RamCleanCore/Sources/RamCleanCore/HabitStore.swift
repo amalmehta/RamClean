@@ -14,6 +14,9 @@ public struct AppHabit: Codable, Equatable, Sendable {
     public var regrets = 0
     /// Your last few answers, oldest first. Nil in habits saved before answers were kept.
     public var answers: [HabitAnswer]?
+    /// When RamClean last suggested quitting it, and how many times since you last answered.
+    public var lastSuggested: Date?
+    public var ignoredSuggestions: Int?
 
     public init(key: String, name: String, firstSeen: Date) {
         self.key = key; self.name = name; self.firstSeen = firstSeen
@@ -70,6 +73,8 @@ public struct HabitEvent: Codable, Equatable, Sendable, Identifiable {
 /// append-only diary of launches, switches, suggestions and your answers.
 public final class HabitStore {
     public private(set) var habits: [String: AppHabit] = [:]
+    /// The newest `maxRecent` apps opening, closing and switching, and as many of everything else,
+    /// oldest first. Counted apart, or a busy day of apps opening pushes out every answer.
     public private(set) var recentEvents: [HabitEvent] = []
     /// When RamClean started watching. An app never seen in front counts as idle
     /// since then — not "forever" — so a fresh install doesn't flag everything.
@@ -84,8 +89,19 @@ public final class HabitStore {
     /// check, and rewriting the whole file each time cost ~100 KB of disk writes every 30 s.
     public static let saveEvery: TimeInterval = 300
     private static let keepDays = 60
-    private static let maxRecent = 500
+    static let maxRecent = 500
+    public static let routineKinds: Set<HabitEventKind> = [.activated, .launched, .terminated]
     private static let keepAnswers = 10
+    /// Apps opening and closing are most of the log and nothing looks back on them for long.
+    public static let routineDays = 14.0
+    /// Suggestions and alerts, which no summary counts either.
+    public static let noticeDays = 90.0
+    static let maxLogBytes = 5_000_000
+    /// The same app opening (or closing) again within this long isn't logged again: an app with
+    /// several processes, or one being rebuilt, wrote up to 26 lines in a second.
+    static let routineGap: TimeInterval = 60
+    private var lastRoutine: [String: Date] = [:]
+    private var lastTidied: Date?
 
     private var habitsURL: URL { directory.appendingPathComponent("habits.json") }
     private var eventsURL: URL { directory.appendingPathComponent("events.jsonl") }
@@ -144,6 +160,7 @@ public final class HabitStore {
     public func recordDecision(_ kind: HabitEventKind, key: String, name: String, detail: String? = nil, bytes: UInt64? = nil, at now: Date) {
         touch(key, name, now)
         var answers = habits[key]!.answers ?? []
+        habits[key]!.ignoredSuggestions = nil
         switch kind {
         case .kept, .alwaysKept:
             habits[key]!.timesKept += 1
@@ -165,11 +182,33 @@ public final class HabitStore {
         log(kind, key: key, name: name, detail: detail, bytes: bytes, at: now)
     }
 
+    /// RamClean suggested quitting this app. Counts as ignored until you answer.
+    public func recordSuggestion(key: String, name: String, detail: String, at now: Date) {
+        touch(key, name, now)
+        habits[key]!.lastSuggested = now
+        habits[key]!.ignoredSuggestions = (habits[key]!.ignoredSuggestions ?? 0) + 1
+        answered = true
+        log(.suggested, key: key, name: name, detail: detail, at: now)
+    }
+
+    /// The app closed. Soon after a suggestion, that's you taking it, whichever way you quit it.
+    public func noteClosed(key: String, at now: Date) {
+        guard let last = habits[key]?.lastSuggested, habits[key]?.ignoredSuggestions != nil,
+              now.timeIntervalSince(last) < 3600 else { return }
+        habits[key]!.ignoredSuggestions = nil
+        dirty = true
+    }
+
+    public func suggestionHistory(for key: String) -> SuggestionHistory? {
+        guard let h = habits[key], let last = h.lastSuggested, let ignored = h.ignoredSuggestions else { return nil }
+        return SuggestionHistory(last: last, ignored: ignored)
+    }
+
     /// Forgets your answers about one app, so it is judged afresh and relearned from new ones.
     /// Its usage history stays: that's what the app is doing, not what you told RamClean.
     public func forget(key: String, name: String, at now: Date) {
         if var h = habits[key] {
-            h.answers = []; h.timesKept = 0; h.timesQuitBySuggestion = 0; h.regrets = 0
+            h.answers = []; h.ignoredSuggestions = nil; h.timesKept = 0; h.timesQuitBySuggestion = 0; h.regrets = 0
             habits[key] = h
             dirty = true; answered = true
         }
@@ -177,9 +216,16 @@ public final class HabitStore {
     }
 
     public func log(_ kind: HabitEventKind, key: String, name: String, detail: String? = nil, bytes: UInt64? = nil, at now: Date) {
+        if kind == .launched || kind == .terminated {
+            let id = kind.rawValue + key
+            if let last = lastRoutine[id], (0..<Self.routineGap).contains(now.timeIntervalSince(last)) { return }
+            lastRoutine[id] = now
+        }
         let event = HabitEvent(date: now, kind: kind, key: key, name: name, detail: detail, bytes: bytes)
         recentEvents.append(event)
-        if recentEvents.count > Self.maxRecent { recentEvents.removeFirst(recentEvents.count - Self.maxRecent) }
+        let routine = Self.routineKinds.contains(kind)
+        let same = recentEvents.indices.filter { Self.routineKinds.contains(recentEvents[$0].kind) == routine }
+        if same.count > Self.maxRecent { recentEvents.remove(at: same[0]) }
         if let line = try? Self.encoder.encode(event) { SafeFile.append(line, to: eventsURL) }
     }
 
@@ -252,21 +298,71 @@ public final class HabitStore {
 
     private func loadRecentEvents() {
         guard let data = try? Data(contentsOf: eventsURL, options: .mappedIfSafe) else { return }
-        // Keep the log from growing without bound: rewrite to the newest half past 5 MB.
-        if data.count > 5_000_000, let cut = data[(data.count / 2)...].firstIndex(of: 0x0A) {
-            SafeFile.replace(eventsURL, with: Data(data[(cut + 1)...]))
-        }
-        recentEvents = Self.lastLines(of: data, Self.maxRecent).compactMap { try? Self.decoder.decode(HabitEvent.self, from: $0) }
+        recentEvents = Self.recentLines(of: data, Self.maxRecent).compactMap { try? Self.decoder.decode(HabitEvent.self, from: $0) }
     }
 
-    /// The last `n` non-empty lines, found from the end so the rest of the file isn't read.
-    static func lastLines(of data: Data, _ n: Int) -> [Data] {
+    /// Once a day, drops log lines nothing needs anymore (`tidied`). Your answers and cleanups stay.
+    public func tidyLogIfDue(now: Date) {
+        if let last = lastTidied, (0..<86_400).contains(now.timeIntervalSince(last)) { return }
+        lastTidied = now
+        guard let data = try? Data(contentsOf: eventsURL, options: .mappedIfSafe) else { return }
+        let kept = Self.tidied(data, now: now)
+        if kept.count < data.count { SafeFile.replace(eventsURL, with: kept) }
+    }
+
+    /// `data` without apps opening and closing over `routineDays` ago, and suggestions and alerts
+    /// over `noticeDays` ago. Still over `maxLogBytes`, the oldest lines go too. Kinds and dates are
+    /// read straight from the text (dates are all UTC, so they sort as text), without decoding.
+    static func tidied(_ data: Data, now: Date) -> Data {
+        let iso = ISO8601DateFormatter()
+        func cutoff(_ days: Double) -> [UInt8] { Array(iso.string(from: now.addingTimeInterval(-days * 86_400)).utf8) }
+        let routine = cutoff(routineDays), notice = cutoff(noticeDays)
+        var before: [String: [UInt8]] = [:]
+        for k in routineKinds { before[k.rawValue] = routine }
+        for k in [HabitEventKind.suggested, .thresholdAlert] { before[k.rawValue] = notice }
+        let kindMark = Array("\"kind\":\"".utf8), dateMark = Array("\"date\":\"".utf8)
+        var out = Data(capacity: data.count)
+        data.withUnsafeBytes { (all: UnsafeRawBufferPointer) in
+            for slice in all.split(separator: 0x0A) {
+                let line = UnsafeRawBufferPointer(rebasing: slice)
+                func value(_ mark: [UInt8]) -> UnsafeRawBufferPointer.SubSequence? {
+                    guard let hit = memmem(line.baseAddress!, line.count, mark, mark.count) else { return nil }
+                    return line[(line.baseAddress!.distance(to: hit) + mark.count)...].prefix { $0 != 0x22 }
+                }
+                if let kind = value(kindMark), let limit = before[String(decoding: kind, as: UTF8.self)],
+                   let date = value(dateMark), date.lexicographicallyPrecedes(limit) { continue }
+                out.append(contentsOf: line)
+                out.append(0x0A)
+            }
+        }
+        if out.count > maxLogBytes, let cut = out[(out.count - maxLogBytes / 2)...].firstIndex(of: 0x0A) {
+            out = Data(out[(cut + 1)...])
+        }
+        return out
+    }
+
+    /// The last `n` lines about apps opening, closing and switching and the last `n` others, oldest
+    /// first. Read from the end, by their kind, so the rest of the file isn't read or decoded.
+    static func recentLines(of data: Data, _ n: Int) -> [Data] {
+        let marks = routineKinds.map { Array("\"kind\":\"\($0.rawValue)\"".utf8) }
         var lines: [Data] = []
-        var end = data.endIndex
-        while end > data.startIndex, lines.count < n {
-            let start = data[..<end].lastIndex(of: 0x0A).map { $0 + 1 } ?? data.startIndex
-            if start < end { lines.append(Data(data[start..<end])) }
-            end = max(start - 1, data.startIndex)
+        var routine = 0, other = 0
+        data.withUnsafeBytes { (all: UnsafeRawBufferPointer) in
+            var end = all.count
+            while end > 0, routine < n || other < n {
+                var start = end
+                while start > 0, all[start - 1] != 0x0A { start -= 1 }
+                let line = UnsafeRawBufferPointer(rebasing: all[start..<end])
+                end = start - 1
+                guard let base = line.baseAddress, !line.isEmpty else { continue }
+                if marks.contains(where: { memmem(base, line.count, $0, $0.count) != nil }) {
+                    routine += 1
+                    if routine <= n { lines.append(Data(line)) }
+                } else {
+                    other += 1
+                    if other <= n { lines.append(Data(line)) }
+                }
+            }
         }
         return lines.reversed()
     }

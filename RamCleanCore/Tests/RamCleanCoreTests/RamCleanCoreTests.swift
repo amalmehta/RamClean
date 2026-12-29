@@ -871,11 +871,11 @@ final class AlertTests: XCTestCase {
     func testThresholdsSustainRepeatRecoverAndSnooze() {
         var m = ThresholdMonitor(prefs: Preferences())
         let t0 = Date()
-        XCTAssertEqual(m.update(snap(mem: 0.9), now: t0), [.memory])
-        XCTAssertEqual(m.update(snap(mem: 0.9), now: t0.addingTimeInterval(600)), [], "no repeat within an hour")
-        XCTAssertEqual(m.update(snap(mem: 0.9), now: t0.addingTimeInterval(3700)), [.memory], "repeats hourly while over")
+        XCTAssertEqual(m.update(snap(mem: 0.9, pressure: .warning), now: t0), [.memory])
+        XCTAssertEqual(m.update(snap(mem: 0.9, pressure: .warning), now: t0.addingTimeInterval(600)), [], "no repeat within an hour")
+        XCTAssertEqual(m.update(snap(mem: 0.9, pressure: .warning), now: t0.addingTimeInterval(3700)), [.memory], "repeats hourly while over")
         _ = m.update(snap(mem: 0.5), now: t0.addingTimeInterval(3800)) // recovered
-        XCTAssertEqual(m.update(snap(mem: 0.9), now: t0.addingTimeInterval(3900)), [.memory], "re-armed after recovery")
+        XCTAssertEqual(m.update(snap(mem: 0.9, pressure: .warning), now: t0.addingTimeInterval(3900)), [.memory], "re-armed after recovery")
 
         // CPU must stay over 97% for 2 minutes.
         XCTAssertEqual(m.update(snap(cpu: 99), now: t0), [])

@@ -15,6 +15,8 @@ public enum Resource: String, Codable, CaseIterable, Sendable {
 
 /// Decides when memory, CPU or disk has crossed its threshold and an alert is due.
 ///
+/// - Memory alerts only when macOS says it's short, or it's nearly all used: a Mac that sits at
+///   85–90% with no pressure is using its memory well (926 of one owner's 950 alerts, 2026-12-28).
 /// - CPU must stay over its line for `cpuAlertMinutes` so a short spike doesn't fire.
 /// - While a resource stays over, it alerts again at most every `alertRepeatMinutes`.
 /// - Once it drops 3 points below the line it's "recovered", and the next crossing alerts right away.
@@ -24,6 +26,8 @@ public struct ThresholdMonitor {
     private struct State { var overSince: Date?; var lastAlert: Date?; var snoozedUntil: Date? }
     private var states: [Resource: State] = [:]
     static let hysteresis = 3.0
+    /// Memory this full alerts even with no pressure.
+    public static let nearlyFull = 95.0
 
     public init(prefs: Preferences) { self.prefs = prefs }
 
@@ -44,6 +48,12 @@ public struct ThresholdMonitor {
         }
     }
 
+    func isOver(_ r: Resource, _ s: SystemSnapshot) -> Bool {
+        let level = Self.level(r, s), line = threshold(r)
+        guard r == .memory, s.pressure == .normal else { return level >= line }
+        return level >= max(line, Self.nearlyFull)
+    }
+
     public mutating func snooze(_ r: Resource, until date: Date) {
         states[r, default: State()].snoozedUntil = date
     }
@@ -55,7 +65,7 @@ public struct ThresholdMonitor {
         for r in Resource.allCases {
             var st = states[r] ?? State()
             let level = Self.level(r, s), line = threshold(r)
-            if level >= line {
+            if isOver(r, s) {
                 st.overSince = st.overSince ?? now
             } else {
                 st.overSince = nil

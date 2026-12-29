@@ -64,6 +64,13 @@ public struct Assessor {
     }
 }
 
+/// Suggestions about one app since you last answered one, for backing off.
+public struct SuggestionHistory: Equatable, Sendable {
+    public var last: Date
+    public var ignored: Int
+    public init(last: Date, ignored: Int) { self.last = last; self.ignored = ignored }
+}
+
 /// Decides whether to send a notification now, and about which app.
 public struct SuggestionPolicy {
     public var prefs: Preferences
@@ -74,14 +81,50 @@ public struct SuggestionPolicy {
         s.pressure != .normal || s.memoryUsedFraction * 100 >= prefs.memoryTriggerPercent
     }
 
+    /// However often you ignore an app's suggestions, it's asked about again after this long.
+    public static let longestCooldown: TimeInterval = 7 * 86_400
+    /// And suggestions as a whole never get further apart than this.
+    public static let longestGap: TimeInterval = 4 * 3600
+
+    /// How long to leave an app alone after suggesting it: `cooldownHours`, doubled for each
+    /// further suggestion in a row you didn't answer.
+    public func cooldown(ignored: Int) -> TimeInterval {
+        let base = prefs.cooldownHours * 3600
+        return max(base, min(Self.longestCooldown, base * pow(2, Double(min(max(0, ignored - 1), 20)))))
+    }
+
+    /// The least time between any two suggestions: doubled for every three in a row you didn't
+    /// answer, except while macOS says memory is short.
+    public func gap(ignoredInARow: Int, pressure: MemoryPressure) -> TimeInterval {
+        let base = prefs.minMinutesBetweenNotifications * 60
+        guard pressure == .normal else { return base }
+        return max(base, min(Self.longestGap, base * pow(2, Double(min(ignoredInARow / 3, 20)))))
+    }
+
+    /// Suggestions at the end of the log that no answer of yours followed.
+    public static func ignoredInARow(_ events: [HabitEvent]) -> Int {
+        var n = 0
+        for e in events.reversed() {
+            switch e.kind {
+            case .suggested: n += 1
+            case .kept, .alwaysKept, .quitBySuggestion: return n
+            default: continue
+            }
+        }
+        return n
+    }
+
     public func pick(from assessments: [Assessment], system: SystemSnapshot, lastNotified: [String: Date],
-                     lastAnyNotification: Date?, now: Date) -> Assessment? {
+                     lastAnyNotification: Date?, history: (String) -> SuggestionHistory? = { _ in nil },
+                     ignoredInARow: Int = 0, now: Date) -> Assessment? {
         guard prefs.notificationsEnabled else { return nil }
-        if let last = lastAnyNotification, now.timeIntervalSince(last) < prefs.minMinutesBetweenNotifications * 60 { return nil }
+        if let last = lastAnyNotification,
+           now.timeIntervalSince(last) < gap(ignoredInARow: ignoredInARow, pressure: system.pressure) { return nil }
         let tight = memoryIsTight(system)
         let candidates = assessments.filter { a in
             guard a.isSuggestable else { return false }
             if let last = lastNotified[a.group.habitKey], now.timeIntervalSince(last) < prefs.cooldownHours * 3600 { return false }
+            if let h = history(a.group.habitKey), now.timeIntervalSince(h.last) < cooldown(ignored: h.ignored) { return false }
             let bigEnough = tight && a.group.memoryMB >= prefs.minAppMemoryMB
             let cpuHog = a.cpuAverage >= prefs.cpuHogPercent
             return bigEnough || cpuHog

@@ -55,7 +55,7 @@ To time a real disk scan of your home folder, step by step:
 cd RamCleanCore && RAMCLEAN_BENCH=1 swift test --filter ScanBenchmark
 ```
 
-The 172 tests (4 opt-in benchmarks are skipped) cover automatic cleaning (when it runs, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, Create ML training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
+The 202 tests (4 opt-in benchmarks are skipped) cover automatic cleaning (when it runs, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, Create ML training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
 
 ## Using it
 
@@ -68,7 +68,7 @@ log show --last 1d --info --predicate 'subsystem == "com.amalmehta.RamClean"'
 **Menu bar.** The chip icon shows how much memory is in use. Click it to see memory, the apps that look like deadweight (or the biggest apps when nothing does), a **Quit** button for each, and links to the window and Settings.
 
 **Threshold alerts.** RamClean notifies you when:
-- memory is at least **85%** used (or pressure is critical)
+- memory is at least **85%** used and macOS says it's short, or it's **95%** used (or pressure is critical)
 - CPU stays at **97%** or more for **2 minutes**
 - the disk is **99%** full
 
@@ -103,6 +103,7 @@ While a resource stays over its line, you're reminded at most once an hour. Afte
   - **Move to Trash** (or **Uninstall** for an app) asks you first; anything moved can be put back from the Trash until you empty it.
   - **Clean Up** runs the tool's own command instead, where one exists: `xcrun simctl delete unavailable` for unavailable simulators, `brew cleanup --prune=all` for the Homebrew cache. It names the command and asks you first; this space doesn't go through the Trash. If Homebrew isn't installed, its cache gets Move to Trash instead.
   - **Move to…** (large files and downloads) lists any connected external drives with their free space, plus **Choose a folder…**. RamClean checks there's room, copies the file, and removes it from the Mac only once the copy succeeded.
+  - **Uninstall** (unused apps) moves the app to the Trash. If it left data in `~/Library`, RamClean lists it and offers to move that too; Undo puts it all back.
   - **Show in Finder.**
 
   RamClean never empties the Trash, and deletes nothing permanently except through a Clean Up command you confirm. Every move and cleanup is written to the habit log. Items to double-check (like Xcode archives, or an app's leftover settings) carry an orange note. The Docker disk image and the Trash are advice only. The first scan may make macOS ask for access to Desktop, Documents, Downloads or an external drive; RamClean only reads sizes there.
@@ -115,7 +116,7 @@ The folders are cleared sooner when the disk is on course to fill within 3 days 
 
 How it learns: an automatic quit isn't your answer, so it doesn't teach the model "deadweight" (otherwise the model would grow more sure of its own guesses). Reopening an app within 30 minutes of an automatic quit, or tapping Undo, counts as **keep**, so a wrong quit makes the next one less likely.
 
-Good to know: without Accessibility access RamClean can't see unsaved changes; the app's own "Save changes?" prompt is then the backstop, and the app stays open. Projects in Desktop, Documents or Downloads are only searched once you've opened the Disk list yourself, since that may raise a macOS permission prompt. Undo works until RamClean restarts; after that, folders are still in the Trash (Put Back in Finder).
+Good to know: without Accessibility access RamClean can't see unsaved changes; the app's own "Save changes?" prompt is then the backstop, and the app stays open. Projects in Desktop, Documents or Downloads are only searched once you've opened the Disk list yourself, since that may raise a macOS permission prompt. Undo works for a week, even if RamClean restarts; after that, folders are still in the Trash (Put Back in Finder).
 
 **Overview window.** Shows memory, CPU and disk use, and every Dock app with its memory, its CPU (averaged over the last few checks) and RamClean's verdict:
 
@@ -130,7 +131,7 @@ Rows stay in place while the pointer is over the list, and re-sort by memory at 
 
 Menu bar apps, command-line tools and background processes are listed in a collapsed section. They're shown, but never suggested.
 
-**Notifications.** A notification is sent when memory is at least 80% used (or memory pressure is elevated) and an app of 400 MB or more scores at least 70%. An app idling at 60%+ CPU also triggers one. Buttons: **Quit**, **Keep running**, **Always keep**. RamClean sends at most one notification every 10 minutes and asks about the same app at most every 4 hours. Threshold alerts (above) cover a full disk, and other resources crossing their lines.
+**Notifications.** A notification is sent when memory is at least 80% used (or memory pressure is elevated) and an app of 400 MB or more scores at least 70%. An app idling at 60%+ CPU also triggers one. Buttons: **Quit**, **Keep running**, **Always keep**. RamClean sends at most one notification every 10 minutes and asks about the same app at most every 4 hours. Suggestions you don't answer are spaced out: the wait doubles each time for that app (up to a week), and for all of them after every three in a row (up to 4 hours). Answering, or quitting the app, starts afresh. Threshold alerts (above) cover a full disk, and other resources crossing their lines.
 
 **Habits.** Shows how long each app is in front while you're at the Mac (time only counts when there's been input in the last 2 minutes), averaged over 14 days, plus your Kept / Quit / Reopened counts.
 
@@ -156,7 +157,8 @@ Everything stays in `~/Library/Application Support/RamClean/`. The only things s
 | File | What it holds |
 |---|---|
 | `habits.json` | Seconds in front per app per day, launches, last active, your answer counts (60 days kept) |
-| `events.jsonl` | Activity log, one JSON event per line (trimmed past 5 MB) |
+| `events.jsonl` | Activity log, one JSON event per line (apps opening and closing are kept 14 days, suggestions and alerts 90; your answers stay) |
+| `undo.json` | The last automatic clean, so Undo still works after a restart |
 | `training.jsonl` | Your answers: each app's features at that moment and Quit / Keep |
 | `meta.json` | When RamClean started watching |
 | `disk-report.json` | The last disk scan, so "What to clear" opens instantly |

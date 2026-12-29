@@ -34,11 +34,10 @@ public struct CheckSchedule: Equatable, Sendable {
 
 /// When RamClean hands its free memory back on its own, besides after disk scans and when macOS
 /// signals memory pressure. malloc keeps freed pages for reuse; over a week of checks that left
-/// RamClean at 133 MB with 51 MB actually in use (2026-12-14). Once an hour bounds that drift.
+/// RamClean at 133 MB with 51 MB actually in use (2026-12-14). At once an hour it still went from
+/// 43 to 49 MB within 12 minutes, all of it freed memory (2026-12-28). Each one takes 2 to 10 ms.
 public struct ReliefSchedule: Sendable {
-    /// Starting up needs memory for a moment that's free again soon after.
-    public static let afterLaunch: TimeInterval = 10 * 60
-    /// The same goes for drawing a window, once it's gone.
+    /// Drawing a window needs memory for a moment that's free again once it's gone.
     public static let afterWindow: TimeInterval = 30
     /// Windows can come and go often; this is as often as it's worth doing.
     public static let closest: TimeInterval = 5 * 60
@@ -47,13 +46,13 @@ public struct ReliefSchedule: Sendable {
     private var last: Date
     private var next: Date
 
-    public init(start: Date, interval: TimeInterval = 3600) {
+    public init(start: Date, interval: TimeInterval = 10 * 60) {
         self.interval = interval
         last = start
-        next = start + min(Self.afterLaunch, interval)
+        next = start + interval
     }
 
-    /// The last window went off screen: be due soon instead of up to an hour from now.
+    /// The last window went off screen: be due soon instead of up to 10 minutes from now.
     public mutating func windowClosed(now: Date) {
         next = min(next, max(now + Self.afterWindow, last + Self.closest))
     }

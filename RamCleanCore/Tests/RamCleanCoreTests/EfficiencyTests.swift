@@ -24,28 +24,27 @@ final class EfficiencyTests: XCTestCase {
 
     // MARK: Hourly relief
 
-    func testReliefIsDueSoonAfterLaunchThenHourly() {
+    func testReliefIsDueEveryTenMinutes() {
         let t0 = Date(timeIntervalSince1970: 1_000_000)
         var r = ReliefSchedule(start: t0)
         XCTAssertFalse(r.due(now: t0 + 9 * 60))
-        XCTAssertTrue(r.due(now: t0 + 600))
-        XCTAssertFalse(r.due(now: t0 + 600 + 59 * 60), "then hourly")
-        XCTAssertTrue(r.due(now: t0 + 600 + 3600))
-        XCTAssertFalse(r.due(now: t0 + 600 + 3615), "the wait restarts after each relief")
+        XCTAssertTrue(r.due(now: t0 + 615))
+        XCTAssertFalse(r.due(now: t0 + 1200), "the wait restarts after each relief")
+        XCTAssertTrue(r.due(now: t0 + 1215))
     }
 
     func testReliefComesSoonAfterTheWindowClosesButNotTooOften() {
         let t0 = Date(timeIntervalSince1970: 1_000_000)
         var r = ReliefSchedule(start: t0)
         XCTAssertTrue(r.due(now: t0 + 600))
-        r.windowClosed(now: t0 + 2000)
-        XCTAssertFalse(r.due(now: t0 + 2015))
-        XCTAssertTrue(r.due(now: t0 + 2030))
-        r.windowClosed(now: t0 + 2040)
-        XCTAssertFalse(r.due(now: t0 + 2100), "one was only just done")
-        XCTAssertTrue(r.due(now: t0 + 2330))
-        r.windowClosed(now: t0 + 2330 + 3590)
-        XCTAssertTrue(r.due(now: t0 + 2330 + 3600), "closing a window never puts it off")
+        r.windowClosed(now: t0 + 950)
+        XCTAssertFalse(r.due(now: t0 + 965))
+        XCTAssertTrue(r.due(now: t0 + 980))
+        r.windowClosed(now: t0 + 990)
+        XCTAssertFalse(r.due(now: t0 + 1100), "one was only just done")
+        XCTAssertTrue(r.due(now: t0 + 1280))
+        r.windowClosed(now: t0 + 1280 + 590)
+        XCTAssertTrue(r.due(now: t0 + 1280 + 600), "closing a window never puts it off")
     }
 
     func testReliefRecoversFromAClockJumpBack() {

@@ -277,15 +277,19 @@ final class AppModel: ObservableObject {
         if uiVisible { objectWillChange.send() } else { uiStale = true }
     }
 
+    /// Each time RamClean loses focus, AppKit draws a full-size picture of its window to show at the
+    /// next launch: 9.6 MB, kept by malloc afterwards. The window fills with live data at once, so the
+    /// picture isn't worth it. Its place and size still restore. Covers every window, not just the one
+    /// that changed: a window restored behind other apps at login gets no notice of its own.
+    private static func stopWindowPictures() { NSApp.windows.forEach { $0.disableSnapshotRestoration() } }
+
     /// Catches the UI up, and checks at once, when a window or the menu bar panel comes on screen.
     private func watchVisibility() {
+        Self.stopWindowPictures()
         for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    // Each time RamClean loses focus, AppKit draws a full-size picture of its window to
-                    // show at the next launch: 9.6 MB, kept by malloc afterwards. The window fills with
-                    // live data at once, so the picture isn't worth it. Its place and size still restore.
-                    (note.object as? NSWindow)?.disableSnapshotRestoration()
+                    Self.stopWindowPictures()
                     guard let self else { return }
                     let visible = self.uiVisible
                     if visible != self.wasVisible {

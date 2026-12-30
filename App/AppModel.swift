@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import CoreGraphics
+import os
 import RamCleanCore
 import SystemConfiguration
 
@@ -9,6 +10,8 @@ import SystemConfiguration
 @MainActor
 final class AppModel: ObservableObject {
     static let shared = AppModel()
+
+    // Not `private` where App/AppModel+*.swift use it; views only read.
 
     // These change on every check. They only redraw the UI while some of it is on screen;
     // otherwise it catches up when it's next shown (`watchVisibility`).
@@ -31,33 +34,36 @@ final class AppModel: ObservableObject {
     private static let pausedKey = "RamCleanNotificationsPausedUntil"
     @Published private(set) var isTraining = false
     /// When automatic cleans last ran (each half separately). Saved in UserDefaults.
-    @Published private(set) var autoCleanClock: AutoCleanClock = AppModel.loadAutoCleanClock()
+    @Published var autoCleanClock: AutoCleanClock = AppModel.loadAutoCleanClock()
     /// The last automatic clean, for Undo (in the Activity Log, and on its notification): what it
-    /// said, the folders it trashed and the apps it quit. Kept until Undo, Dismiss, the next
-    /// automatic clean or a RamClean restart.
-    @Published private(set) var lastAutoClean: AutoCleanUndo?
-    private var autoCleaning = false
+    /// said, the folders it trashed and the apps it quit. Kept until Undo or Dismiss, through
+    /// RamClean restarts too (undo.json, up to a week).
+    @Published var lastAutoClean: AutoCleanUndo? {
+        didSet { if lastAutoClean != oldValue { AutoCleanUndo.save(lastAutoClean, to: undoURL) } }
+    }
+    private var undoURL: URL { dataDirectory.appendingPathComponent("undo.json") }
+    var autoCleaning = false
     /// Each automatically quit app's features at the moment it was quit, so reopening it soon
     /// after can teach the model "keep". In memory only: a RamClean restart forgets them.
-    private var autoQuitFeatures: [String: FeatureVector] = [:]
+    var autoQuitFeatures: [String: FeatureVector] = [:]
     static let autoCleanSource = "auto clean"
-    private static let autoCleanClockKey = "RamCleanAutoCleanClock"
+    static let autoCleanClockKey = "RamCleanAutoCleanClock"
     /// Called with the report when the disk scan now running (or the next one) finishes.
-    private var scanWaiters: [(DiskReport) -> Void] = []
-    @Published private(set) var diskReport: DiskReport? {
+    var scanWaiters: [(DiskReport) -> Void] = []
+    @Published var diskReport: DiskReport? {
         didSet { diskOverview = diskReport?.overview }
     }
     /// Totals, per-section lists and lookups for `diskReport`, worked out once per change.
     @Published private(set) var diskOverview: DiskReport.Overview?
-    @Published private(set) var diskScanStep: String?
+    @Published var diskScanStep: String?
     /// Items being moved to the Trash right now.
-    @Published private(set) var trashingPaths: Set<String> = []
+    @Published var trashingPaths: Set<String> = []
     /// The last batch moved to the Trash and where each one ended up, so it can be put back.
-    @Published private(set) var lastTrashed: (items: [(item: DiskItem, inTrash: URL)], bytes: Int64)?
+    @Published var lastTrashed: (items: [TrashedItem], bytes: Int64)?
     /// Paths being moved off the Mac right now.
-    @Published private(set) var movingPaths: Set<String> = []
+    @Published var movingPaths: Set<String> = []
     /// Items whose cleanup command (brew cleanup, simctl delete unavailable) is running.
-    @Published private(set) var cleaningPaths: Set<String> = []
+    @Published var cleaningPaths: Set<String> = []
     /// Set by "Show recommendations" on an alert; the Overview opens that bar's list.
     @Published var requestedPanel: UsagePanel?
     /// Set by tapping the weekly summary notification; the main window switches to that section.
@@ -68,8 +74,8 @@ final class AppModel: ObservableObject {
     var openSettings: (() -> Void)?
     @Published var settingsTab: SettingsTab = .general
     /// Trial, licensed, offline or expired. Watching always works; acting needs this to unlock.
-    @Published private(set) var licence: LicenceState = .salesNotSetUp
-    @Published private(set) var licenceRecord: LicenceRecord?
+    @Published var licence: LicenceState = .salesNotSetUp
+    @Published var licenceRecord: LicenceRecord?
     /// Why the licence was removed at the last check (refunded, deactivated elsewhere), if it was.
     @Published var licenceProblem: String?
     @Published var prefs: Preferences {
@@ -127,7 +133,7 @@ final class AppModel: ObservableObject {
     private var away: Bool { screenLocked || screensAsleep || sessionInactive }
     private var relief = ReliefSchedule(start: Date())
     private var pressureSource: DispatchSourceMemoryPressure?
-    private var frontmost: (key: String, name: String)?
+    var frontmost: (key: String, name: String)?
     /// When each app was in front lately, so quitting one you weren't using teaches the model.
     private var foreground = ForegroundLog()
     /// Each app's most recent assessment, kept after it drops out of `assessments` so a quit
@@ -140,11 +146,11 @@ final class AppModel: ObservableObject {
     private var lastAnyNotification: Date?
     private lazy var thresholds = ThresholdMonitor(prefs: prefs)
     /// The disk alert waits for a fresh scan so it can name what to clear.
-    private var diskAlertWaitingForScan = false
+    var diskAlertWaitingForScan = false
     private var observers: [NSObjectProtocol] = []
     private var started = false
-    private var checkingLicence = false
-    private var lastLicenceAlert = Date.distantPast
+    var checkingLicence = false
+    var lastLicenceAlert = Date.distantPast
 
     private init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -172,6 +178,7 @@ final class AppModel: ObservableObject {
            let saved = try? HabitStore.decoder.decode(DiskReport.self, from: data) {
             diskReport = saved
         }
+        lastAutoClean = AutoCleanUndo.load(from: dataDirectory.appendingPathComponent("undo.json"), now: Date())
         modelStatus = model.status
         events = habitStore.recentEvents
         licence = licensing.state()
@@ -193,6 +200,7 @@ final class AppModel: ObservableObject {
         }
         // The model trained last time is reused when there are no new answers since.
         if model.restoredFromDisk { modelStatus = model.status } else { retrain() }
+        removeRestartsOnce()
         // Hidden, RamClean would be put in App Nap: lowest priority and late timers, so on a busy Mac
         // checks came minutes apart. The Mac can still sleep.
         awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
@@ -374,7 +382,9 @@ final class AppModel: ObservableObject {
         diskFullInDays = diskHistory.daysUntil(free: floor, now: now)
         if !notificationsPaused { checkDiskForecast(snapshot, now: now) }
         for (r, outcome) in kills.expire(now: now) { resolve(r, outcome, at: now) }
+        learnSettledQuits(now: now)
         habitStore.saveIfDue(now: now)
+        if logCanBeTidied { habitStore.tidyLogIfDue(now: now) }
         if relief.due(now: now) {
             // A little later, so what `clearFinishedObjects` frees after this check goes back too.
             DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + 2) { MemoryFootprint.returnFreePages() }
@@ -385,7 +395,8 @@ final class AppModel: ObservableObject {
         checkWeeklySummary(now: now)
         let policy = SuggestionPolicy(prefs: prefs)
         if !confirming, let pick = policy.pick(from: result, system: snapshot, lastNotified: lastNotified,
-                                  lastAnyNotification: lastAnyNotification, now: now) {
+                                  lastAnyNotification: lastAnyNotification, history: { store.suggestionHistory(for: $0) },
+                                  ignoredInARow: SuggestionPolicy.ignoredInARow(habitStore.recentEvents), now: now) {
             confirmThenSuggest(pick)
         }
         checkThresholds(snapshot, result, now: now)
@@ -455,6 +466,7 @@ final class AppModel: ObservableObject {
                 // An automatic clean sends one notice for everything it did, not one per app.
                 if let r = self.kills.noteTerminated(key: key, at: Date()), r.source != Self.autoCleanSource { self.announceQuit(r) }
                 if a.activationPolicy == .regular {
+                    self.habitStore.noteClosed(key: key, at: Date())
                     self.habitStore.log(.terminated, key: key, name: Self.name(a), at: Date())
                     self.refreshEvents()
                 }
@@ -481,8 +493,14 @@ final class AppModel: ObservableObject {
               !ManualQuit.learnedToday(key, in: model.examples, now: now),
               licensing.state().unlocksActions // like a tapped answer, but never asks for a licence
         else { return }
-        model.add(TrainingExample(date: now, features: features, label: .deadweight, source: ManualQuit.source))
-        recentManualQuits.learned(key, at: now)
+        recentManualQuits.quit(TrainingExample(date: now, features: features, label: .deadweight, source: ManualQuit.source))
+    }
+
+    /// Learns from your own quits once they've lasted longer than a restart would.
+    private func learnSettledQuits(now: Date) {
+        let settled = recentManualQuits.settled(at: now)
+        guard !settled.isEmpty else { return }
+        settled.forEach(model.add)
         modelStatus = model.status
         scheduleRetrain()
     }
@@ -497,7 +515,10 @@ final class AppModel: ObservableObject {
         notifier.withdraw(["quit-done-\(key)"]) // nothing left to relaunch
         if let hit = kills.noteLaunch(key: key, at: now) { resolve(hit.record, hit.outcome, at: now) }
         // Reopened soon after you quit it yourself: you wanted it, so that answer becomes "keep".
-        if let quitAt = recentManualQuits.reopened(key, at: now), model.relabelLatest(key: key, since: quitAt, to: .keep) {
+        // Within a couple of minutes it was only a restart, and nothing is learned.
+        learnSettledQuits(now: now)
+        if let quitAt = recentManualQuits.reopened(key, at: now),
+           model.relabelLatest(key: key, since: quitAt, to: .keep, source: ManualQuit.reopenedSource) {
             modelStatus = model.status
             scheduleRetrain()
         }
@@ -507,25 +528,30 @@ final class AppModel: ObservableObject {
     /// A kill's 30-minute window has closed (or you reopened the app sooner): log how it
     /// went, and if you wanted it back, flip that answer to "keep" so the model learns.
     private func resolve(_ r: KillRecord, _ outcome: KillOutcome, at now: Date) {
-        if r.source == Self.autoCleanSource { return resolveAutoQuit(r, outcome, at: now) }
-        let minutes = Int(now.timeIntervalSince(r.killedAt) / 60)
-        switch outcome {
-        case .relaunched:
-            habitStore.recordDecision(.regretRelaunch, key: r.key, name: r.name, detail: "Reopened \(minutes) min after RamClean quit it", at: now)
-        case .stayedClosed:
-            habitStore.log(.stayedClosed, key: r.key, name: r.name,
-                           detail: "Not reopened within \(Int(KillLabeler.regretWindow / 60)) min of RamClean \(r.forced ? "force quitting" : "quitting") it", at: now)
-        case .neverQuit:
-            // You cancelled its save dialog, or it hung and you let it be: the "deadweight"
-            // answer recorded when you asked to quit it didn't turn out to be true.
-            habitStore.log(.neverQuit, key: r.key, name: r.name, detail: "Still open \(minutes) min after RamClean asked it to quit", at: now)
-            if model.removeLatest(key: r.key, since: r.killedAt.addingTimeInterval(-60), label: .deadweight) {
-                modelStatus = model.status
-                scheduleRetrain()
-            }
+        let automatic = r.source == Self.autoCleanSource
+        let next = KillFollowUp(r, outcome, automatic: automatic, now: now)
+        let features = automatic ? autoQuitFeatures.removeValue(forKey: r.key) : nil
+        if next.lesson == .keep {
+            habitStore.recordDecision(next.kind, key: r.key, name: r.name, detail: next.detail, at: now)
+        } else {
+            habitStore.log(next.kind, key: r.key, name: r.name, detail: next.detail, at: now)
         }
-        if KillLabeler.label(for: outcome) == .keep {
-            model.relabelLatest(key: r.key, since: r.killedAt.addingTimeInterval(-60), to: .keep)
+        let asked = r.killedAt.addingTimeInterval(-60)
+        var learned = false
+        switch next.lesson {
+        case .none: break
+        case .takeBack: learned = model.removeLatest(key: r.key, since: asked, label: .deadweight)
+        case .keep where automatic:
+            // The quit itself was never an answer, so this is a new one. Staying closed teaches
+            // nothing: the model never trains on its own picks.
+            if let features {
+                model.add(TrainingExample(date: now, features: features, label: .keep, source: Self.autoCleanSource))
+                learned = true
+            }
+        case .keep: learned = model.relabelLatest(key: r.key, since: asked, to: .keep)
+        }
+        if learned {
+            modelStatus = model.status
             scheduleRetrain()
         }
         refreshEvents()
@@ -551,7 +577,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func isBusyNow(_ pids: [Int32]) async -> Bool {
+    func isBusyNow(_ pids: [Int32]) async -> Bool {
         let audio = audio
         return await Task.detached(priority: .utility) { BusyNow.isBusy(pids: pids, audio: audio.fresh()) }.value
     }
@@ -562,11 +588,16 @@ final class AppModel: ObservableObject {
         // Just the reason, so the body stays within two lines.
         let body = QuitReason.text(for: a, growth: grown[a.group.habitKey], now: now)
         notifier.suggest(key: a.group.habitKey, name: a.group.name, body: body)
-        habitStore.log(.suggested, key: a.group.habitKey, name: a.group.name, detail: "score \(Int(a.score * 100))%, \(Format.bytes(a.group.memoryBytes))", at: now)
+        habitStore.recordSuggestion(key: a.group.habitKey, name: a.group.name, detail: "score \(Int(a.score * 100))%, \(Format.bytes(a.group.memoryBytes))", at: now)
         refreshEvents()
     }
 
+    private static let log = Logger(subsystem: "com.amalmehta.RamClean", category: "notifications")
+
     func handle(_ action: Notifier.Action, info: [AnyHashable: Any]) {
+        // Kept by macOS for a few days (`log show`): almost no suggestion is answered from its own
+        // buttons, and this tells a press that never arrives from one nobody makes.
+        Self.log.notice("Notification action \(action.rawValue, privacy: .public)")
         let key = info["key"] as? String ?? ""
         let resource = (info["resource"] as? String).flatMap(Resource.init(rawValue:))
         switch action {
@@ -603,6 +634,22 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private static let restartsRemovedKey = "RamCleanRestartAnswersRemoved"
+    /// The log keeps its old launches until they've been used to tell restarts apart.
+    private var logCanBeTidied: Bool { UserDefaults.standard.bool(forKey: Self.restartsRemovedKey) }
+
+    /// Once: takes out answers learned from apps you only restarted, then retrains (`RestartCleanup`).
+    private func removeRestartsOnce() {
+        guard !logCanBeTidied else { return }
+        let directory = dataDirectory, model = model
+        Task {
+            await Task.detached(priority: .utility) { model.removeRestarts(events: HabitStore.allEvents(in: directory)) }.value
+            UserDefaults.standard.set(true, forKey: Self.restartsRemovedKey)
+            modelStatus = model.status
+            if !model.reload() { retrain() }
+        }
+    }
+
     // MARK: - Threshold alerts
 
     private func checkThresholds(_ s: SystemSnapshot, _ list: [Assessment], now: Date) {
@@ -611,15 +658,12 @@ final class AppModel: ObservableObject {
             case .memory: sendAlert(AlertRecommender.memory(s, list, grown: grown))
             case .cpu: sendAlert(AlertRecommender.cpu(s, list))
             case .disk:
-                // Use a scan from the last 6 hours, or run one and alert when it's done.
-                if let report = diskReport, diskScanStep == nil, now.timeIntervalSince(report.scannedAt) < 6 * 3600 {
-                    sendAlert(AlertRecommender.disk(s, report))
-                } else if let report = diskReport {
-                    // Don't make you wait minutes for a scan: alert now from the last one,
-                    // minus anything since deleted, and refresh the list in the background.
-                    sendAlert(AlertRecommender.disk(s, report.droppingMissing()))
+                switch DiskAlertSource.choose(scannedAt: diskReport?.scannedAt, scanning: diskScanStep != nil, now: now) {
+                case .current: sendAlert(AlertRecommender.disk(s, diskReport))
+                case .savedThenRescan:
+                    sendAlert(AlertRecommender.disk(s, diskReport?.droppingMissing()))
                     scanDisk(byUser: false)
-                } else {
+                case .waitForScan:
                     diskAlertWaitingForScan = true
                     scanDisk(byUser: false)
                 }
@@ -630,16 +674,15 @@ final class AppModel: ObservableObject {
     /// Warns, at most once a day, when the disk will reach its alert line within three days at
     /// the current rate, naming what to clear from the last scan, before it's an emergency.
     private func checkDiskForecast(_ s: SystemSnapshot, now: Date) {
-        guard prefs.alertsEnabled, let days = diskFullInDays, days <= 3,
-              let loss = diskHistory.lossPerDay(now: now) else { return }
-        let last = UserDefaults.standard.object(forKey: Self.lastForecastKey) as? Date ?? .distantPast
-        guard now.timeIntervalSince(last) >= 86_400 else { return }
+        let last = UserDefaults.standard.object(forKey: Self.lastForecastKey) as? Date
+        guard DiskForecastAlert.isDue(enabled: prefs.alertsEnabled, fullInDays: diskFullInDays, lastSent: last, now: now),
+              let days = diskFullInDays, let loss = diskHistory.lossPerDay(now: now) else { return }
         UserDefaults.standard.set(now, forKey: Self.lastForecastKey)
         sendAlert(AlertRecommender.diskForecast(s, diskReport?.droppingMissing(), days: days, lossPerDay: loss))
         if diskReport.map({ now.timeIntervalSince($0.scannedAt) > 6 * 3600 }) ?? true { scanDisk(byUser: false) }
     }
 
-    private func sendAlert(_ content: AlertContent) {
+    func sendAlert(_ content: AlertContent) {
         notifier.alert(content)
         lastAnyNotification = Date()
         habitStore.log(.thresholdAlert, key: content.resource.rawValue, name: content.title, detail: content.body, at: Date())
@@ -677,7 +720,7 @@ final class AppModel: ObservableObject {
         quitting.insert(key)
         Task {
             let unsaved = await Self.anyUnsavedDocuments(pids)
-            if let risk = Self.quitRisk(unsaved: unsaved, front: front), !confirmQuit(name: name, reason: risk) {
+            if let risk = QuitRisk.reason(unsaved: unsaved, front: front), !confirmQuit(name: name, reason: risk) {
                 quitting.remove(key)
                 lastNotified[key] = Date()
                 return
@@ -722,7 +765,7 @@ final class AppModel: ObservableObject {
         quitting.insert(key)
         Task {
             let unsaved = await Self.anyUnsavedDocuments(pids)
-            if let risk = Self.quitRisk(unsaved: unsaved, front: front), !confirmQuit(name: name, reason: risk, restarting: true) {
+            if let risk = QuitRisk.reason(unsaved: unsaved, front: front), !confirmQuit(name: name, reason: risk, restarting: true) {
                 quitting.remove(key)
                 return
             }
@@ -740,14 +783,13 @@ final class AppModel: ObservableObject {
     /// Offers Force Quit once the app has stopped answering for a few seconds in a row, or
     /// after `forceQuitAfterSeconds` at the latest, instead of always waiting the full time.
     private func watchQuit(key: String, name: String, pids: [pid_t]) {
-        let deadline = Date().addingTimeInterval(prefs.forceQuitAfterSeconds)
+        var watch = ForceQuitWatch(asked: Date(), after: prefs.forceQuitAfterSeconds)
         Task {
-            var unresponsive = 0
             while true {
                 try? await Task.sleep(for: .seconds(1))
                 guard quitting.contains(key), !Self.runningApps(key).isEmpty else { return }
-                unresponsive = await Self.isUnresponsive(pids) ? unresponsive + 1 : 0
-                if unresponsive >= 3 || Date() >= deadline { break }
+                let responding = !(await Self.isUnresponsive(pids))
+                if watch.offer(responding: responding, now: Date()) { break }
             }
             quitting.remove(key)
             awaitingForceQuit.insert(key)
@@ -790,16 +832,6 @@ final class AppModel: ObservableObject {
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
             guard let error else { return }
             Task { @MainActor in self.notifier.problem("Couldn't relaunch \(name)", error.localizedDescription) }
-        }
-    }
-
-    /// Why quitting this app needs a confirmation, or nil when it can go quietly.
-    private static func quitRisk(unsaved: Bool, front: Bool) -> String? {
-        switch (unsaved, front) {
-        case (true, true): return "It has unsaved changes, and you're using it right now."
-        case (true, false): return "It has unsaved changes."
-        case (false, true): return "You're using it right now."
-        case (false, false): return nil
         }
     }
 
@@ -870,7 +902,7 @@ final class AppModel: ObservableObject {
         refreshEvents()
     }
 
-    private func record(key: String, label: Label, source: String) {
+    func record(key: String, label: Label, source: String) {
         guard let a = assessments.first(where: { $0.group.habitKey == key }) else { return }
         model.add(TrainingExample(date: Date(), features: a.features, label: label, source: source))
         modelStatus = model.status
@@ -907,448 +939,6 @@ final class AppModel: ObservableObject {
                 self.isTraining = false
             }
         }
-    }
-
-    // MARK: - Automatic clean
-
-    /// Every check: if a clean is due (apps every 15 minutes; build folders every `autoCleanHours`,
-    /// or sooner when the disk is on course to fill), quit idle deadweight apps and trash old
-    /// projects' build folders, then send one notification with Undo when it did something. Off unless you turned it on; held while
-    /// notifications are paused, since that's when you're presenting or on a call.
-    private func checkAutoClean(_ s: SystemSnapshot, _ list: [Assessment], now: Date) {
-        let policy = AutoCleanPolicy(prefs: prefs)
-        guard !autoCleaning, licensing.state().unlocksActions,
-              let plan = policy.due(clock: autoCleanClock, system: s, diskFullInDays: diskFullInDays, now: now) else { return }
-        autoCleaning = true
-        autoCleanClock.ran(plan, at: now)
-        if let data = try? JSONEncoder().encode(autoCleanClock) { UserDefaults.standard.set(data, forKey: Self.autoCleanClockKey) }
-        let candidates = plan.quitApps ? policy.appsToQuit(list) : []
-        Task {
-            var quit: [(key: String, name: String, bytes: UInt64)] = []
-            for a in candidates {
-                if await autoQuit(a, now: now) { quit.append((a.group.habitKey, a.group.name, a.group.memoryBytes)) }
-            }
-            let finish = { (trashed: [(item: DiskItem, inTrash: URL)]) in
-                self.autoCleaning = false
-                guard let text = AutoCleanSummary.text(quit: quit.map { ($0.name, $0.bytes) }, trashed: trashed.map(\.item),
-                                                       trigger: plan.trigger) else { return }
-                // App sweeps run every 15 minutes, so fold this clean into one still waiting in the
-                // Activity Log rather than replacing it: an earlier clean's Undo isn't lost.
-                let earlier = self.lastAutoClean
-                let newKeys = Set(quit.map(\.key))
-                let allQuit = (earlier?.quit ?? []).filter { !newKeys.contains($0.key) } + quit
-                let allTrashed = (earlier?.trashed ?? []) + trashed
-                let shown = earlier == nil ? text
-                    : AutoCleanSummary.text(quit: allQuit.map { ($0.name, $0.bytes) }, trashed: allTrashed.map(\.item),
-                                            trigger: plan.trigger) ?? text
-                self.lastAutoClean = AutoCleanUndo(date: now, title: shown.title, body: shown.body,
-                                                   trashed: allTrashed, quit: allQuit)
-                self.notifier.autoCleaned(text)
-            }
-            guard plan.clearBuildFolders else { return finish([]) }
-            // Work from a fresh scan (a refresh takes about a second), never an old list.
-            scanWaiters.append { report in
-                let folders = policy.foldersToTrash(report, now: Date())
-                guard !folders.isEmpty else { return finish([]) }
-                self.trash(folders, automatic: true) { moved, _ in finish(moved) }
-            }
-            scanDisk(byUser: false)
-        }
-    }
-
-    /// Quits one app with nobody asked, if it's still safe to: not in front, and no unsaved
-    /// changes (checked through Accessibility; without it, the app's own save prompt is the
-    /// backstop). Nothing is learned from the quit itself, since it wasn't your answer.
-    private func autoQuit(_ a: Assessment, now: Date) async -> Bool {
-        let key = a.group.habitKey
-        let apps = Self.runningApps(key)
-        guard !apps.isEmpty, !quitting.contains(key), !apps.contains(where: \.isActive) else { return false }
-        if await Self.anyUnsavedDocuments(apps.map(\.processIdentifier)) { return false }
-        if await isBusyNow(a.group.pids) { return false }
-        // You may have switched to it while the unsaved check ran.
-        let still = Self.runningApps(key)
-        guard !still.isEmpty, !still.contains(where: \.isActive), frontmost?.key != key else { return false }
-        still.forEach { $0.terminate() }
-        kills.recordKill(KillRecord(key: key, name: a.group.name, killedAt: now, source: Self.autoCleanSource,
-                                    memoryBytes: a.group.memoryBytes))
-        autoQuitFeatures[key] = a.features
-        habitStore.log(.autoQuit, key: key, name: a.group.name,
-                       detail: "Idle \(Format.duration(minutes: a.features.minutesSinceActive)), deadweight score \(Int(a.score * 100))%",
-                       bytes: a.group.memoryBytes, at: now)
-        refreshEvents()
-        return true
-    }
-
-    /// How an automatic quit turned out. Reopening it soon after is a "keep" for the habit log
-    /// and the model; staying closed teaches nothing, so the model never trains on its own picks.
-    private func resolveAutoQuit(_ r: KillRecord, _ outcome: KillOutcome, at now: Date) {
-        let minutes = Int(now.timeIntervalSince(r.killedAt) / 60)
-        let features = autoQuitFeatures.removeValue(forKey: r.key)
-        switch outcome {
-        case .relaunched:
-            habitStore.recordDecision(.autoReopened, key: r.key, name: r.name,
-                                      detail: "Reopened \(minutes) min after an automatic clean quit it", at: now)
-            if let features {
-                model.add(TrainingExample(date: now, features: features, label: .keep, source: Self.autoCleanSource))
-                modelStatus = model.status
-                scheduleRetrain()
-            }
-        case .stayedClosed:
-            habitStore.log(.stayedClosed, key: r.key, name: r.name,
-                           detail: "Not reopened within \(Int(KillLabeler.regretWindow / 60)) min of an automatic clean quitting it", at: now)
-        case .neverQuit:
-            habitStore.log(.neverQuit, key: r.key, name: r.name, detail: "Still open \(minutes) min after an automatic clean asked it to quit", at: now)
-        }
-        refreshEvents()
-    }
-
-    /// Undo for the last automatic clean: puts the trashed folders back and reopens the apps.
-    /// Reopening counts as "keep", so the model learns from the mistake. Returns a message naming
-    /// what couldn't go back, or nil. The Activity Log's Undo calls this directly, so it works even
-    /// when macOS doesn't pass a notification button press on to RamClean.
-    @discardableResult
-    func undoAutoClean() -> String? {
-        guard let last = lastAutoClean else {
-            return "RamClean restarted since that clean, so it no longer knows what it moved. Folders it moved are still in the Trash (Put Back in Finder), and apps open as usual."
-        }
-        lastAutoClean = nil
-        if let lt = lastTrashed, Set(lt.items.map(\.item.path)) == Set(last.trashed.map(\.item.path)) { lastTrashed = nil }
-        let failures = putBack(last.trashed)
-        last.apps.forEach(relaunch)
-        return failures.isEmpty ? nil : failures.joined(separator: "\n")
-    }
-
-    /// Hides the Activity Log's Undo for the last automatic clean, leaving everything as it is.
-    func dismissAutoCleanUndo() { lastAutoClean = nil }
-
-    private static func loadAutoCleanClock() -> AutoCleanClock {
-        guard let data = UserDefaults.standard.data(forKey: autoCleanClockKey),
-              let clock = try? JSONDecoder().decode(AutoCleanClock.self, from: data) else { return AutoCleanClock() }
-        return clock
-    }
-
-    // MARK: - Disk
-
-    /// Scans in the background; the UI shows `diskScanStep` until it's done.
-    /// `byUser` is true when you opened the Disk list or pressed Rescan: only then may the scan
-    /// read Desktop, Documents and Downloads for the first time, since that can raise a macOS
-    /// permission prompt that would otherwise stall a background scan until someone answers it.
-    /// `fresh` (the Rescan button) measures every folder again instead of reusing remembered sizes.
-    func scanDisk(byUser: Bool = true, fresh: Bool = false) {
-        guard diskScanStep == nil else { return }
-        sizeCache.reuse = !fresh
-        scanMemory.reuse = !fresh
-        diskScanStep = "starting"
-        let askedKey = "RamCleanScannedProtectedFolders"
-        var scanner = DiskScanner()
-        scanner.avoidProtectedFolders = !byUser && !UserDefaults.standard.bool(forKey: askedKey)
-        scanner.sizeCache = sizeCache
-        scanner.scanMemory = scanMemory
-        scanner.staleDays = prefs.staleDays
-        scanner.activeDays = prefs.activeDays
-        let keep = prefs
-        scanner.isKept = { keep.matches(keep.alwaysKeep + keep.workTools, $0) }
-        scanner.runningAppPaths = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.path })
-        // With earlier results on screen, keep showing them until the new scan is done;
-        // on a first scan, show results as they arrive.
-        let firstScan = diskReport == nil
-        // Results stream in per folder; redraw at most 4 times a second so the list stays smooth.
-        let lastPublish = NSLock()
-        var publishedAt = Date.distantPast
-        DispatchQueue.global(qos: .utility).async {
-            let report = scanner.scan(progress: { step, found in
-                lastPublish.lock()
-                let due = Date().timeIntervalSince(publishedAt) >= 0.25
-                if due { publishedAt = Date() }
-                lastPublish.unlock()
-                guard due else { return }
-                let partial = DiskReport(items: found.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) }, scannedAt: Date())
-                DispatchQueue.main.async {
-                    self.diskScanStep = step
-                    if firstScan && !found.isEmpty { self.diskReport = partial }
-                }
-            })
-            DispatchQueue.main.async {
-                if byUser { UserDefaults.standard.set(true, forKey: askedKey) }
-                self.diskReport = report
-                self.saveDiskReport()
-                self.diskScanStep = nil
-                self.lastTrashed = nil
-                let waiters = self.scanWaiters
-                self.scanWaiters = []
-                waiters.forEach { $0(report) }
-                if self.diskAlertWaitingForScan, let s = self.system {
-                    self.diskAlertWaitingForScan = false
-                    self.sendAlert(AlertRecommender.disk(s, report))
-                }
-                // A scan's working memory is freed now, but malloc would keep the pages: each scan
-                // left ~5–13 MB on RamClean's footprint until they're handed back (2026-12-07).
-                DispatchQueue.global(qos: .background).async { MemoryFootprint.returnFreePages() }
-            }
-        }
-    }
-
-    /// Moves an item to the Trash (recoverable until you empty it). Returns an error message on failure.
-    func moveToTrash(_ item: DiskItem, done: @escaping (String?) -> Void) {
-        guard item.canTrash else { done("RamClean doesn't remove this one itself."); return }
-        moveToTrash([item], done: done)
-    }
-
-    /// Moves several items to the Trash off the main thread, so a big batch doesn't freeze the
-    /// window, then logs them and remembers them for Undo. Calls back on the main thread with a
-    /// message naming any that failed, or nil.
-    func moveToTrash(_ items: [DiskItem], done: @escaping (String?) -> Void) {
-        trash(items) { _, failures in done(failures.isEmpty ? nil : failures.joined(separator: "\n")) }
-    }
-
-    /// The work behind Move to Trash; calls back with what went (and where) and what failed.
-    /// `automatic`: an automatic clean's move, logged as such so the Activity Log says who did it.
-    private func trash(_ items: [DiskItem], automatic: Bool = false,
-                       done: @escaping (_ moved: [(item: DiskItem, inTrash: URL)], _ failures: [String]) -> Void) {
-        let items = items.filter { $0.canTrash && !trashingPaths.contains($0.path) }
-        guard !items.isEmpty, allowed("Moving files to the Trash") else { done([], []); return }
-        trashingPaths.formUnion(items.map(\.path))
-        DispatchQueue.global(qos: .userInitiated).async {
-            var moved: [(item: DiskItem, inTrash: URL)] = [], failures: [String] = []
-            for item in items {
-                var inTrash: NSURL?
-                do {
-                    try FileManager.default.trashItem(at: URL(fileURLWithPath: item.path), resultingItemURL: &inTrash)
-                    moved.append((item, (inTrash as URL?) ?? URL(fileURLWithPath: item.path)))
-                } catch {
-                    failures.append("\(item.name): \(error.localizedDescription)")
-                }
-            }
-            DispatchQueue.main.async {
-                self.trashingPaths.subtract(items.map(\.path))
-                if !moved.isEmpty {
-                    let bytes = moved.reduce(Int64(0)) { $0 + max(0, $1.item.bytes ?? 0) }
-                    for m in moved {
-                        self.habitStore.log(automatic ? .autoTrashed : .movedToTrash, key: "disk", name: m.item.name,
-                                            detail: "\(Format.bytes(UInt64(max(0, m.item.bytes ?? 0)))) · \(m.item.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))",
-                                            bytes: UInt64(max(0, m.item.bytes ?? 0)), at: Date())
-                    }
-                    let ids = Set(moved.map(\.item.id))
-                    self.diskReport?.items.removeAll { ids.contains($0.id) }
-                    self.diskReport?.trashChanged(by: bytes, trashPath: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash").path)
-                    self.lastTrashed = (moved, bytes)
-                    self.saveDiskReport()
-                    self.refreshEvents()
-                    self.tick()
-                }
-                done(moved, failures)
-            }
-        }
-    }
-
-    /// Puts the last batch back where it was. Items whose old place is taken now stay in the Trash.
-    func undoTrash(done: @escaping (String?) -> Void) {
-        guard let last = lastTrashed else { done(nil); return }
-        lastTrashed = nil
-        let failures = putBack(last.items)
-        // If that batch was an automatic clean's, its folders are back now; keep only its app half.
-        if let auto = lastAutoClean, Set(auto.trashed.map(\.item.path)).isSubset(of: Set(last.items.map(\.item.path))) {
-            lastAutoClean = auto.apps.isEmpty ? nil : AutoCleanUndo(date: auto.date, title: auto.title, body: auto.body, trashed: [], quit: auto.quit)
-        }
-        done(failures.isEmpty ? nil : failures.joined(separator: "\n"))
-    }
-
-    /// Moves trashed items back to where they were; returns a line per item that couldn't go back.
-    private func putBack(_ items: [(item: DiskItem, inTrash: URL)]) -> [String] {
-        var back: [DiskItem] = [], failures: [String] = []
-        for m in items {
-            do {
-                try FileManager.default.moveItem(at: m.inTrash, to: URL(fileURLWithPath: m.item.path))
-                back.append(m.item)
-                habitStore.log(.putBack, key: "disk", name: m.item.name, detail: "Put back from the Trash",
-                               bytes: UInt64(max(0, m.item.bytes ?? 0)), at: Date())
-            } catch {
-                failures.append("\(m.item.name): \(error.localizedDescription)")
-            }
-        }
-        if !back.isEmpty {
-            diskReport?.items += back
-            diskReport?.trashChanged(by: -back.reduce(Int64(0)) { $0 + max(0, $1.bytes ?? 0) },
-                                     trashPath: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash").path)
-            saveDiskReport()
-            refreshEvents()
-            tick()
-        }
-        return failures
-    }
-
-    /// Runs an item's own cleanup command (e.g. `xcrun simctl delete unavailable`) in the background
-    /// and logs it. Calls back on the main thread with an error message or nil.
-    func runCleanup(_ item: DiskItem, done: @escaping (String?) -> Void) {
-        guard let command = item.cleanupCommand, let text = item.cleanupCommandText else {
-            done("RamClean doesn't have a command for this one."); return
-        }
-        guard allowed("Cleaning up") else { done(nil); return }
-        cleaningPaths.insert(item.path)
-        DispatchQueue.global(qos: .userInitiated).async {
-            var failure: String?
-            do {
-                let result = try ToolRunner.run(command, timeout: 600)
-                if result.status != 0 {
-                    let tail = result.output.split(separator: "\n").suffix(4).joined(separator: "\n")
-                    failure = "\(text) stopped with code \(result.status)." + (tail.isEmpty ? "" : "\n\n\(tail)")
-                }
-            } catch is ToolRunner.Timeout {
-                failure = "\(text) was still running after 10 minutes, so RamClean stopped it."
-            } catch {
-                failure = error.localizedDescription
-            }
-            DispatchQueue.main.async {
-                self.cleaningPaths.remove(item.path)
-                if failure == nil {
-                    self.habitStore.log(.cleanedUp, key: "disk", name: item.name,
-                                        detail: "\(Format.bytes(UInt64(max(0, item.bytes ?? 0)))) · \(text)",
-                                        bytes: UInt64(max(0, item.bytes ?? 0)), at: Date())
-                    self.diskReport?.items.removeAll { $0.id == item.id }
-                    self.saveDiskReport()
-                    self.refreshEvents()
-                    self.tick()
-                }
-                done(failure)
-            }
-        }
-    }
-
-    private func saveDiskReport() {
-        guard let r = diskReport, let data = try? HabitStore.encoder.encode(r) else { return }
-        try? data.write(to: dataDirectory.appendingPathComponent("disk-report.json"), options: .atomic)
-        sizeCache.save(to: dataDirectory.appendingPathComponent("sizes.json"))
-        scanMemory.save(to: dataDirectory.appendingPathComponent("scan-memory.json"))
-    }
-
-    /// Drives you can move big files to (external and network volumes, not this Mac's own disk).
-    static func externalVolumes() -> [(name: String, url: URL, free: Int64)] {
-        let keys: [URLResourceKey] = [.volumeNameKey, .volumeIsInternalKey, .volumeIsRootFileSystemKey, .volumeIsBrowsableKey,
-                                      .volumeIsReadOnlyKey, .volumeAvailableCapacityKey]
-        let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
-        return urls.compactMap { url in
-            guard let v = try? url.resourceValues(forKeys: Set(keys)), v.volumeIsRootFileSystem != true,
-                  v.volumeIsInternal != true, v.volumeIsBrowsable != false, v.volumeIsReadOnly != true else { return nil }
-            return (v.volumeName ?? url.lastPathComponent, url, Int64(v.volumeAvailableCapacity ?? 0))
-        }
-    }
-
-    /// Moves a file off this Mac into `folder` (e.g. an external drive). It's copied, then
-    /// removed here only once the copy succeeded. Calls back on the main thread with an error message or nil.
-    func move(_ item: DiskItem, to folder: URL, done: @escaping (String?) -> Void) {
-        guard allowed("Moving files off this Mac") else { done(nil); return }
-        let source = URL(fileURLWithPath: item.path)
-        let free = (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity).flatMap { $0 }
-        if let free, let size = item.bytes, Int64(free) < size + 100 * 1_048_576 {
-            done("\(folder.lastPathComponent) only has \(Format.bytes(UInt64(free))) free; \(item.name) needs \(Format.bytes(UInt64(size))).")
-            return
-        }
-        var dest = folder.appendingPathComponent(source.lastPathComponent)
-        var n = 2
-        while FileManager.default.fileExists(atPath: dest.path) {
-            let base = source.deletingPathExtension().lastPathComponent, ext = source.pathExtension
-            dest = folder.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
-            n += 1
-        }
-        movingPaths.insert(item.path)
-        let target = dest
-        DispatchQueue.global(qos: .userInitiated).async {
-            var failure: String?
-            do { try FileManager.default.moveItem(at: source, to: target) } catch { failure = error.localizedDescription }
-            DispatchQueue.main.async {
-                self.movingPaths.remove(item.path)
-                if failure == nil {
-                    self.habitStore.log(.movedOffMac, key: "disk", name: item.name,
-                                        detail: "\(Format.bytes(UInt64(max(0, item.bytes ?? 0)))) → \(target.path)",
-                                        bytes: UInt64(max(0, item.bytes ?? 0)), at: Date())
-                    self.diskReport?.items.removeAll { $0.id == item.id }
-                    self.saveDiskReport()
-                    self.refreshEvents()
-                    self.tick()
-                }
-                done(failure)
-            }
-        }
-    }
-
-    // MARK: - Licence
-
-    /// Watching and recommendations are free; acting needs the trial or a licence. When it's
-    /// locked, says so and offers to buy or enter a key (once, even for "Quit all").
-    private func allowed(_ action: String) -> Bool {
-        licence = licensing.state()
-        if licence.unlocksActions { return true }
-        guard Date().timeIntervalSince(lastLicenceAlert) > 2 else { return false }
-        let config = licensing.config
-        let alert = NSAlert()
-        alert.messageText = "\(action) needs a licence"
-        alert.informativeText = licence.detail(config)
-        alert.addButton(withTitle: "Buy \(config.name) – \(config.price)")
-        alert.addButton(withTitle: "Enter Licence Key…")
-        alert.addButton(withTitle: "Not Now")
-        NSApp.activate(ignoringOtherApps: true)
-        switch alert.runModal() {
-        case .alertFirstButtonReturn: buy()
-        case .alertSecondButtonReturn: showLicenceSettings()
-        default: break
-        }
-        lastLicenceAlert = Date()
-        return false
-    }
-
-    func buy() { NSWorkspace.shared.open(licensing.config.checkoutURL) }
-
-    func showLicenceSettings() {
-        settingsTab = .licence
-        openSettings?()
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    /// Called after every check: refreshes the state, and re-checks the key with Lemon Squeezy
-    /// when it's due (daily, or hourly while offline).
-    private func updateLicence() {
-        let state = licensing.state()
-        if state != licence { licence = state }
-        guard licensing.needsCheck(), !checkingLicence else { return }
-        Task { await checkLicence() }
-    }
-
-    func checkLicence() async {
-        checkingLicence = true
-        let problem = await licensing.refresh()
-        checkingLicence = false
-        if case .rejected(let why) = problem { licenceProblem = "Your licence was removed from this Mac: \(why)" }
-        licence = licensing.state()
-        licenceRecord = licensing.record
-    }
-
-    /// Returns an error message, or nil once the key is active on this Mac.
-    func activateLicence(_ key: String) async -> String? {
-        defer { licence = licensing.state(); licenceRecord = licensing.record }
-        do {
-            try await licensing.activate(key: key)
-            licenceProblem = nil
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
-    }
-
-    func deactivateLicence() async -> String? {
-        defer { licence = licensing.state(); licenceRecord = licensing.record }
-        do {
-            try await licensing.deactivate()
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
-    }
-
-    /// Removes the key from this Mac without telling the server (for when it can't be reached).
-    func forgetLicence() {
-        licensing.forget()
-        licence = licensing.state()
-        licenceRecord = nil
     }
 
     /// "Wrong? Reset this app": forgets every answer about it, here and in the model, so it is
@@ -1405,7 +995,7 @@ final class AppModel: ObservableObject {
         events = []
     }
 
-    private func refreshEvents() { events = habitStore.recentEvents }
+    func refreshEvents() { events = habitStore.recentEvents }
 
     // MARK: - Helpers
 
@@ -1450,17 +1040,4 @@ enum Format {
         ByteCountFormatter.string(fromByteCount: Int64(b), countStyle: .memory)
     }
     static func duration(minutes m: Double) -> String { HumanFormat.duration(minutes: m) }
-}
-
-/// What the last automatic clean did (with any later cleans folded in until it's undone or
-/// dismissed), so it can be undone from the Activity Log.
-struct AutoCleanUndo {
-    var date: Date
-    /// The notification's text, e.g. "Freed 2.9 GB of memory" / "Quit Xcode (idle, marked deadweight); …".
-    var title: String
-    var body: String
-    var trashed: [(item: DiskItem, inTrash: URL)]
-    /// The apps it quit (habit key, name, memory); reopened on Undo.
-    var quit: [(key: String, name: String, bytes: UInt64)]
-    var apps: [String] { quit.map(\.key) }
 }

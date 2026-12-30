@@ -10,7 +10,8 @@ public struct TrainingExample: Codable, Equatable, Sendable {
     public var date: Date
     public var features: FeatureVector
     public var label: Label
-    /// "notification", "window", "menu bar" or "regret" (reopened soon after a quit).
+    /// "notification", "window", "menu bar", "regret" (reopened soon after RamClean quit it),
+    /// `ManualQuit.source` or `ManualQuit.reopenedSource`.
     public var source: String
 
     public init(date: Date, features: FeatureVector, label: Label, source: String) {
@@ -27,6 +28,8 @@ public struct ModelStatus: Codable, Equatable, Sendable {
     public var message = "Waiting for your first answers"
     /// How much the model counts vs. the rule of thumb (0…0.85).
     public var modelWeight = 0.0
+    /// How it did on answers it wasn't trained on; nil when there were too few to hold any back.
+    public var check: ModelCheck.Result?
 
     public init() {}
 }
@@ -169,14 +172,30 @@ public final class DeadweightModel {
 
     /// You reopened an app RamClean quit: that answer was wrong, so flip it to "keep".
     @discardableResult
-    public func relabelLatest(key: String, since: Date, to label: Label) -> Bool {
+    public func relabelLatest(key: String, since: Date, to label: Label, source: String = "regret") -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard let i = examples.lastIndex(where: { $0.features.bundleID == key && $0.date >= since }) else { return false }
         examples[i].label = label
-        examples[i].source = "regret"
+        examples[i].source = source
         persist()
         refreshCounts()
         return true
+    }
+
+    /// Drops old answers that were only restarts (`RestartCleanup`), keeping a copy of the file as it
+    /// was. Returns how many went.
+    @discardableResult
+    public func removeRestarts(events: [HabitEvent]) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        let cleaned = RestartCleanup.clean(examples, events: events)
+        let dropped = examples.count - cleaned.count
+        guard cleaned != examples else { return 0 }
+        let copy = directory.appendingPathComponent("training-before-restart-cleanup.jsonl")
+        if !FileManager.default.fileExists(atPath: copy.path) { try? FileManager.default.copyItem(at: fileURL, to: copy) }
+        examples = cleaned
+        persist()
+        refreshCounts()
+        return dropped
     }
 
     /// How many answers came from `source` ("manual quit", "notification", …).
@@ -269,8 +288,13 @@ public final class DeadweightModel {
         let m = model, out = probabilityOutput, known = knownIDs
         lock.unlock()
         guard let m, let out else { return nil }
+        return Self.probability(f, model: m, output: out, known: known)
+    }
+
+    /// What `model` says about `f`, for the loaded model above and one being checked by the trainer.
+    public static func probability(_ f: FeatureVector, model m: MLModel, output out: String, known: Set<String>) -> Double? {
         var dict: [String: Any] = f.numericValues
-        dict["bundleID"] = known.contains(f.bundleID) ? f.bundleID : Self.otherApp
+        dict["bundleID"] = known.contains(f.bundleID) ? f.bundleID : otherApp
         guard let input = try? MLDictionaryFeatureProvider(dictionary: dict),
               let result = try? m.prediction(from: input),
               let probs = result.featureValue(for: out)?.dictionaryValue else { return nil }

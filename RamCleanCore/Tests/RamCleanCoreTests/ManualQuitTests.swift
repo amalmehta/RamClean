@@ -99,7 +99,7 @@ final class ManualQuitTests: XCTestCase {
         XCTAssertTrue(ManualQuit.learnedToday("xcode", in: rows, now: evening, calendar: calendar))
         XCTAssertFalse(ManualQuit.learnedToday("xcode", in: rows, now: nextDay, calendar: calendar))
         XCTAssertFalse(ManualQuit.learnedToday("maps", in: rows, now: evening, calendar: calendar)) // a tapped answer doesn't count
-        // Reopened and flipped to keep: the row is a "regret" now, so a later quit that day is learned.
+        // A "regret" is about RamClean's own quit, so quitting it yourself that day is still learned.
         var flipped = rows
         flipped[0].source = "regret"
         XCTAssertFalse(ManualQuit.learnedToday("xcode", in: flipped, now: evening, calendar: calendar))

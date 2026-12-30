@@ -5,6 +5,12 @@ import Foundation
 public enum ManualQuit {
     /// The `TrainingExample.source` of these answers.
     public static let source = "manual quit"
+    /// The source once you reopened the app later on, so the answer became "keep".
+    public static let reopenedSource = "manual reopen"
+    /// Reopened this soon, it was a restart (an update, a rebuild of your own app, a glitch): it
+    /// says nothing about whether you need the app, so nothing is learned. Learning "keep" from
+    /// these made up more than half of one owner's answers (2026-12-28).
+    public static let restartGrace: TimeInterval = 120
     /// In front at any point in this long before quitting, it was in use: you were done with it, not rid of it.
     public static let inUseWindow: TimeInterval = 60
     /// A stint in front this short, ending in the quit, is you switching to it to press Cmd-Q, not using it.
@@ -33,27 +39,44 @@ public enum ManualQuit {
         return true
     }
 
-    /// True when a manual quit of `key` was already learned today. One per app per day, so
-    /// quitting the same apps every evening doesn't bury the few "keep" answers you tap.
+    /// True when a manual quit of `key` was already learned today, whichever way it went. One per
+    /// app per day, so opening and closing the same apps doesn't bury the answers you tap.
     public static func learnedToday(_ key: String, in examples: [TrainingExample], now: Date,
                                     calendar: Calendar = .current) -> Bool {
-        examples.contains { $0.source == source && $0.features.bundleID == key && calendar.isDate($0.date, inSameDayAs: now) }
+        examples.contains { ($0.source == source || $0.source == reopenedSource) && $0.features.bundleID == key && calendar.isDate($0.date, inSameDayAs: now) }
     }
 }
 
-/// Manual quits learned in the last half hour. Reopening the app that soon means you
-/// wanted it after all (restarting it to fix a glitch, say), so the answer flips to "keep",
+/// Your own quits over the last half hour. Each is held for `ManualQuit.restartGrace` first:
+/// reopened by then, it was a restart and is dropped. After that it's learned, and reopening
+/// the app within the half hour means you wanted it after all, so the answer flips to "keep",
 /// just as it does after RamClean's own quits.
 public struct RecentManualQuits: Sendable {
+    private var held: [String: TrainingExample] = [:]
     private var quits: [String: Date] = [:]
 
     public init() {}
 
+    /// You quit an app; `example` is the answer it becomes unless this turns out to be a restart.
+    public mutating func quit(_ example: TrainingExample) { held[example.features.bundleID] = example }
+
+    /// The quits that weren't restarts, to learn from now (oldest first).
+    public mutating func settled(at now: Date) -> [TrainingExample] {
+        let ready = held.values.filter { now.timeIntervalSince($0.date) >= ManualQuit.restartGrace }.sorted { $0.date < $1.date }
+        for e in ready {
+            held[e.features.bundleID] = nil
+            quits[e.features.bundleID] = e.date
+        }
+        return ready
+    }
+
     public mutating func learned(_ key: String, at date: Date) { quits[key] = date }
 
     /// The app launched: returns when its manual quit was learned if that was within
-    /// `KillLabeler.regretWindow`, and stops following it either way.
+    /// `KillLabeler.regretWindow`, and stops following it either way. Nil for a restart. Learn
+    /// from `settled(at:)` first, so a quit past its grace isn't taken for one.
     public mutating func reopened(_ key: String, at now: Date) -> Date? {
+        held[key] = nil
         guard let at = quits.removeValue(forKey: key), now.timeIntervalSince(at) <= KillLabeler.regretWindow else { return nil }
         return at
     }

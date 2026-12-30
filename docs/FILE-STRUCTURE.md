@@ -15,6 +15,9 @@ RamClean/
 ├── App/                          The Mac app (SwiftUI + AppKit)
 │   ├── RamCleanApp.swift         App entry: main window, menu bar item, Settings scene, app delegate
 │   ├── AppModel.swift            Runs the checks, habit tracking, quitting, answers, retraining; Format helpers
+│   ├── AppModel+AutoClean.swift  Automatic cleans and their Undo
+│   ├── AppModel+Disk.swift       Disk scans, Move to Trash, uninstall leftovers, moving files off the Mac
+│   ├── AppModel+Licence.swift    Trial and licence
 │   ├── Notifier.swift            Notifications with Quit / Keep / Always keep / Force Quit buttons
 │   ├── MainView.swift            Sidebar window, Overview page, app rows, stable row order
 │   ├── ThisWeekView.swift        This Week: memory and disk freed, answers, what the model learned, per-app reset
@@ -54,9 +57,14 @@ RamClean/
 │   │   ├── DiskScanner.swift     What to clear or move: caches, stale project builds, unused apps, old downloads, large files, Trash
 │   │   ├── KillLedger.swift      Follows apps RamClean quit for 30 minutes to learn whether you wanted them back
 │   │   ├── ManualQuit.swift      When quitting an app yourself teaches the model "deadweight", and when reopening flips it
+│   │   ├── RestartCleanup.swift  Takes out old answers that were only restarts
+│   │   ├── ModelCheck.swift      Tests the model on held-back answers and sets its share of the score
+│   │   ├── Decisions.swift       Choices about quitting, alerts and moving files, without AppKit
 │   │   ├── Forecast.swift        Disk-full forecast and apps whose memory has swollen
 │   │   ├── Alerts.swift          Threshold alerts (memory, CPU, disk) and the recommendations they carry
 │   │   ├── AutoClean.swift       Automatic clean: when it's due, which apps and build folders it may touch, its notice
+│   │   ├── AutoCleanUndo.swift   What the last automatic clean did, saved for Undo
+│   │   ├── AppLeftovers.swift    An uninstalled app's data in ~/Library
 │   │   ├── WeeklySummary.swift   A week of the habit log added up, and when the Monday summary is due
 │   │   └── Licensing/
 │   │       ├── ProductConfig.swift   Price, trial, grace, checkout, appcast, store IDs: the one place to change them
@@ -70,6 +78,7 @@ RamClean/
 │   └── Tests/RamCleanCoreTests/
 │       ├── RamCleanCoreTests.swift
 │       ├── LicensingTests.swift  Licensing against a fake HTTP client
+│       ├── SmarterLearningTests.swift Restarts, model check, backing off, pressure, log tidying, Undo, leftovers, decisions
 │       ├── AutoCleanTests.swift  Automatic clean: schedule, early triggers, what it touches, learning
 │       ├── WeeklySummaryTests.swift This Week's sums against Fixtures/week-events.jsonl
 │       ├── HabitStoreSpeedTests.swift Habit log per-check costs: stats from day keys, five-minute save

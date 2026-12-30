@@ -164,9 +164,13 @@ struct DiskRecommendations: View {
         }
         .confirmationDialog(pending.map { "Move “\($0.name)” to the Trash?" } ?? "", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }), presenting: pending) { item in
-            Button("Move to Trash", role: .destructive) { model.moveToTrash(item) { error = $0 } }
+            let left = model.leftovers(of: [item])
+            if !left.isEmpty {
+                Button("Move App and Its Data to Trash", role: .destructive) { model.moveToTrash([item] + left) { error = $0 } }
+            }
+            Button(left.isEmpty ? "Move to Trash" : "Move Only the App", role: .destructive) { model.moveToTrash(item) { error = $0 } }
         } message: { item in
-            Text("\(Format.bytes(UInt64(max(0, item.bytes ?? 0)))). \(item.caution ?? item.reason). You can put it back from the Trash until you empty it.")
+            Text(trashText(item, left: model.leftovers(of: [item])))
         }
         .confirmationDialog(pendingCleanup.map { "Run “\($0.cleanupCommandText ?? "")”?" } ?? "", isPresented: Binding(
             get: { pendingCleanup != nil }, set: { if !$0 { pendingCleanup = nil } }), presenting: pendingCleanup) { item in
@@ -187,18 +191,47 @@ struct DiskRecommendations: View {
         }
         .confirmationDialog(selectedItems.count == 1 ? "Move “\(selectedItems[0].name)” to the Trash?" : "Move \(selectedItems.count) items to the Trash?",
                             isPresented: $confirmSelected) {
-            Button("Move to Trash", role: .destructive) {
+            let left = confirmSelected ? model.leftovers(of: selectedItems) : []
+            if !left.isEmpty {
+                Button("Move Items and App Data to Trash", role: .destructive) {
+                    model.moveToTrash(selectedItems + left) { error = $0 }
+                    selected.removeAll()
+                }
+            }
+            Button(left.isEmpty ? "Move to Trash" : "Move Only the Items", role: .destructive) {
                 model.moveToTrash(selectedItems) { error = $0 }
                 selected.removeAll()
             }
         } message: {
-            let cautions = selectedItems.filter { $0.caution != nil }
-            Text("Frees \(Format.bytes(UInt64(selectedBytes))) once you empty the Trash. You can put them back from the Trash until then."
-                 + (cautions.isEmpty ? "" : "\n\nCheck first: " + cautions.map { "\($0.name) (\($0.caution!))" }.joined(separator: "; ")))
+            Text(confirmSelected ? trashText(selectedItems, left: model.leftovers(of: selectedItems)) : "")
         }
         .alert("That didn't work", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") { error = nil }
         } message: { Text(error ?? "") }
+    }
+
+    private func trashText(_ item: DiskItem, left: [DiskItem]) -> String {
+        let size = Format.bytes(UInt64(max(0, item.bytes ?? 0)))
+        var note = item.caution ?? item.reason
+        if item.kind == .unusedApp, left.isEmpty { note = item.reason } // its caution is about data it doesn't have
+        return "\(size). \(note). You can put it back from the Trash until you empty it." + leftoverText(left)
+    }
+
+    private func trashText(_ items: [DiskItem], left: [DiskItem]) -> String {
+        let size = Format.bytes(UInt64(selectedBytes))
+        var text = "Frees \(size) once you empty the Trash. You can put them back from the Trash until then."
+        let cautions = items.compactMap { i in i.caution.map { "\(i.name) (\($0))" } }
+        if !cautions.isEmpty { text += "\n\nCheck first: " + cautions.joined(separator: "; ") }
+        return text + leftoverText(left)
+    }
+
+    /// Names what the apps keep in ~/Library, so it's clear what "and its data" means.
+    private func leftoverText(_ left: [DiskItem]) -> String {
+        guard !left.isEmpty else { return "" }
+        let shown = left.prefix(8).map { "• " + $0.path.replacingOccurrences(of: NSHomeDirectory(), with: "~") }
+        var text = "\n\nData found in ~/Library, including settings and anything saved only there:\n" + shown.joined(separator: "\n")
+        if left.count > shown.count { text += "\n…and \(left.count - shown.count) more" }
+        return text
     }
 
     /// Looked up by path, so ticking doesn't scan the whole list.
@@ -489,6 +522,7 @@ extension DiskItem.Kind {
         case .oldDownload: return "Old downloads"
         case .largeFile: return "Big files to move"
         case .trash: return "Trash"
+        case .leftover: return "App leftovers"
         }
     }
 
@@ -500,6 +534,7 @@ extension DiskItem.Kind {
         case .oldDownload: return .teal
         case .largeFile: return .blue
         case .trash: return .gray
+        case .leftover: return .pink
         }
     }
 }
@@ -519,7 +554,7 @@ enum DiskIcons {
         case .largeFile, .oldDownload:
             let ext = (item.path as NSString).pathExtension.lowercased()
             key = ext.isEmpty ? "folder" : "ext:" + ext
-        case .cache, .buildArtifact: key = "folder"
+        case .cache, .buildArtifact, .leftover: key = "folder"
         }
         if let hit = cache[key] { return hit }
         let image: NSImage

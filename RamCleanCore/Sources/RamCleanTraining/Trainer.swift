@@ -15,9 +15,7 @@ public enum Trainer {
         if let s = model.notEnoughAnswers(rows) { return s }
         do {
             let classifier = try fit(rows)
-            let description = classifier.model.modelDescription
-            guard let output = description.predictedProbabilitiesName
-                ?? description.outputDescriptionsByName.first(where: { $0.value.type == .dictionary })?.key else {
+            guard let output = probabilityOutput(classifier.model) else {
                 return model.failed("Training failed: the model has no probability output")
             }
             var s = ModelStatus()
@@ -26,7 +24,8 @@ public enum Trainer {
             s.keepExamples = rows.count - s.deadweightExamples
             s.isTrained = true
             s.trainedAt = Date()
-            s.modelWeight = min(0.85, Double(rows.count) / 40)
+            s.check = check(rows)
+            s.modelWeight = ModelCheck.weight(answers: rows.count, check: s.check)
             s.message = "Trained on \(rows.count) answers"
             let fm = FileManager.default
             let source = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mlmodel")
@@ -42,8 +41,26 @@ public enum Trainer {
         }
     }
 
+    /// Trains once more without the newest answers and scores those, next to the rules of thumb.
+    /// The model that's saved still learns from every answer.
+    static func check(_ rows: [TrainingExample]) -> ModelCheck.Result? {
+        guard let (train, test) = ModelCheck.split(rows), let trial = try? fit(train).model,
+              let output = probabilityOutput(trial) else { return nil }
+        let known = Set(train.map(\.features.bundleID))
+        return ModelCheck.Result(
+            tested: test.count,
+            model: ModelCheck.accuracy(test) { DeadweightModel.probability($0, model: trial, output: output, known: known) ?? 0.5 },
+            rules: ModelCheck.accuracy(test, score: HeuristicScorer.score))
+    }
+
+    private static func probabilityOutput(_ model: MLModel) -> String? {
+        let description = model.modelDescription
+        return description.predictedProbabilitiesName
+            ?? description.outputDescriptionsByName.first { $0.value.type == .dictionary }?.key
+    }
+
     static func fit(_ rows: [TrainingExample]) throws -> MLBoostedTreeClassifier {
-        let rows = DeadweightModel.withGeneralized(rows)
+        let rows = DeadweightModel.withGeneralized(ModelCheck.balanced(rows))
         var cols: [String: MLDataValueConvertible] = [:]
         for key in FeatureVector.numericKeys { cols[key] = rows.map { $0.features.numericValues[key] ?? 0 } }
         cols["bundleID"] = rows.map(\.features.bundleID)

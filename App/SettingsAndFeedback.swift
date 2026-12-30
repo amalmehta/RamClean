@@ -121,9 +121,15 @@ private struct ThresholdSettings: View {
                 slider("Ask about the same app at most every", $model.prefs.cooldownHours, 1...24, 1, " h")
                 slider("At most one suggestion every", $model.prefs.minMinutesBetweenNotifications, 1...60, 1, " min")
             }
+            Section {
+                Text("Suggestions you don't answer are spaced out: longer each time for the same app, and for all of them after a few in a row. Answering one, or quitting the app, starts afresh.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Alerts: notify with what to quit, clear or move") {
                 Toggle("Alert when memory, CPU or disk crosses its threshold", isOn: $model.prefs.alertsEnabled)
                 slider("Memory used at least", $model.prefs.memoryAlertPercent, 50...99, 1, "%")
+                Text("…and macOS says memory is short, or it's \(Int(ThresholdMonitor.nearlyFull))% used. A Mac can sit well above this line with memory to spare.")
+                    .font(.caption).foregroundStyle(.secondary)
                 slider("CPU at least", $model.prefs.cpuAlertPercent, 50...100, 1, "%")
                 LabeledContent("…for at least") {
                     Stepper("\(Int(model.prefs.cpuAlertMinutes)) min", value: $model.prefs.cpuAlertMinutes, in: 1...15)

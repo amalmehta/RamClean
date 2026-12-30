@@ -16,7 +16,7 @@ flowchart LR
     C -- no --> D[Deadweight score<br/>rules of thumb + Create ML model]
     D -- memory tight and score ≥ 70% --> N[Notification: Quit? Keep? Always keep?]
     N -- your answer --> L[(Habit log + training answers)]
-    A --> T{Memory ≥ 85% · CPU ≥ 97% for 2 min · Disk ≥ 99%}
+    A --> T{Memory ≥ 85% and tight · CPU ≥ 97% for 2 min · Disk ≥ 99%}
     T -- crossed --> R[Alert with what to quit, clear or move<br/>+ one-tap fix]
     L --> D
     D -- "optional: apps every 15 min,<br/>build folders every 6 h (sooner if the disk will fill in 3 days)" --> AC[Clean up automatically:<br/>quit deadweight apps idle 1 h,<br/>trash old projects' build folders<br/>→ a notice with Undo]

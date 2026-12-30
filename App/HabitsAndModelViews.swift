@@ -47,10 +47,9 @@ struct ActivityView: View {
     /// Opening, closing and switching apps are most of the log; RamClean's own actions are what you come here for.
     @AppStorage("showRoutineActivity") private var showRoutine = false
     @State private var undoProblem: String?
-    private static let routine: Set<HabitEventKind> = [.activated, .launched, .terminated]
 
     var body: some View {
-        List(model.events.reversed().filter { showRoutine || !Self.routine.contains($0.kind) }) { e in
+        List(model.events.reversed().filter { showRoutine || !HabitStore.routineKinds.contains($0.kind) }) { e in
             HStack(spacing: 10) {
                 Image(systemName: symbol(e.kind)).foregroundStyle(color(e.kind)).frame(width: 20)
                 VStack(alignment: .leading, spacing: 1) {
@@ -196,6 +195,11 @@ struct ModelView: View {
                 LabeledContent("Your answers", value: "\(s.examples)  (\(s.deadweightExamples) quit · \(s.keepExamples) kept)")
                 LabeledContent("From quitting apps yourself", value: "\(model.manualQuitAnswers)")
                 LabeledContent("Model's share of the score", value: "\(Int(s.modelWeight * 100))%")
+                if let c = s.check {
+                    LabeledContent("Right on answers it hadn't seen", value: "\(Int((c.model * 100).rounded()))%  (rules of thumb: \(Int((c.rules * 100).rounded()))%, \(c.tested) answers)")
+                } else if s.isTrained {
+                    LabeledContent("Right on answers it hadn't seen", value: "Not enough answers to test yet")
+                }
                 if let t = s.trainedAt { LabeledContent("Last trained", value: t.formatted(date: .abbreviated, time: .shortened)) }
                 Text(s.message).font(.caption).foregroundStyle(.secondary)
             }
@@ -203,10 +207,10 @@ struct ModelView: View {
                 Text("""
                 Every time you tap **Quit** or **Keep** — in a notification, the menu bar or this window — RamClean saves the app's numbers at that moment with your answer. \
                 If you reopen an app within 30 minutes of RamClean quitting it, that answer flips to "keep". \
-                Quitting an app yourself that you haven't had in front for a minute counts as a "quit" answer too (at most one per app a day), and flips to "keep" if you reopen it within 30 minutes.
+                Quitting an app yourself that you haven't had in front for a minute counts as a "quit" answer too (at most one per app a day), and flips to "keep" if you reopen it within 30 minutes. Reopened within 2 minutes, it was only a restart and nothing is learned.
 
                 A Create ML boosted-tree classifier trains on those answers on this Mac (nothing leaves it). Until there are \(DeadweightModel.minExamples)+ answers with at least \(DeadweightModel.minPerClass) of each kind, \
-                RamClean uses rules of thumb; after that it blends the two, trusting the model more as answers pile up (up to 85%).
+                RamClean uses rules of thumb; after that it blends the two. The newest fifth of your answers is held back to test the model, and the better it does than the rules of thumb, the more it counts (up to 85%).
 
                 Protections always win over the score: apps you're using, apps playing audio, terminals running commands (like Claude Code), busy work tools, and anything on your always-keep list are never suggested.
                 """).font(.callout)

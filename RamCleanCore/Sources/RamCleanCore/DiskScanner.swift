@@ -5,6 +5,8 @@ import Foundation
 public struct DiskItem: Identifiable, Equatable, Sendable, Codable {
     public enum Kind: String, Sendable, CaseIterable, Codable {
         case cache, buildArtifact, unusedApp, oldDownload, largeFile, trash
+        /// An uninstalled app's data in ~/Library. Only ever moved along with its app, never listed.
+        case leftover
 
         public var title: String {
             switch self {
@@ -14,6 +16,7 @@ public struct DiskItem: Identifiable, Equatable, Sendable, Codable {
             case .oldDownload: return "Old downloads"
             case .largeFile: return "Large files"
             case .trash: return "Trash"
+            case .leftover: return "App leftovers"
             }
         }
     }
@@ -654,7 +657,7 @@ public struct DiskScanner {
                       let used = appLastUsed(app), let days = daysSince(used), days >= staleDays else { continue }
                 out.append(DiskItem(name: app.deletingPathExtension().lastPathComponent, path: app.path, bytes: nil, kind: .unusedApp,
                                     reason: "Not opened in \(HumanFormat.duration(minutes: days * 1440)). Uninstall it by moving it to the Trash",
-                                    caution: "Its settings in ~/Library stay behind; reinstall from the developer or the App Store if you need it again",
+                                    caution: "RamClean asks whether its data in ~/Library should go too; reinstall from the developer or the App Store if you need it again",
                                     lastOpened: used))
             }
         }

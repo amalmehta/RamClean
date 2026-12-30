@@ -47,7 +47,7 @@ final class PageTests: XCTestCase {
     func testFeedback() throws { try page("feedback", FeedbackView(), shows: ["Feedback"]) }
     func testSetup() throws { try page("setup", SetupView(), shows: ["Set up RamClean", "Notifications"]) }
     func testSettings() throws {
-        for (tab, word) in [(SettingsTab.general, "Clean up automatically"), (.thresholds, "memory"), (.protection, "keep"), (.data, "habits.json")] {
+        for (tab, word) in [(SettingsTab.general, "Clean up automatically"), (.thresholds, "memory"), (.protection, "keep"), (.data, "Clear habit history")] {
             model.settingsTab = tab
             try page("settings-\(tab)", SettingsView(), shows: [word])
         }

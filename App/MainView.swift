@@ -191,8 +191,9 @@ struct OverviewView: View {
             if dead.isEmpty {
                 Text("Nothing looks like deadweight right now.")
             } else {
-                Text("\(dead.count) app\(dead.count == 1 ? "" : "s") look\(dead.count == 1 ? "s" : "") like deadweight — quitting would free about \(Format.bytes(reclaim)).")
+                Text("\(dead.count) app\(dead.count == 1 ? "" : "s") look\(dead.count == 1 ? "s" : "") like deadweight\(dead.count == 1 ? " — quitting would free about \(Format.bytes(reclaim))" : "").")
             }
+            QuitAllButton(dead: dead)
             Spacer()
             Text(model.modelStatus.isTrained ? "Model: trained on \(model.modelStatus.examples) answers" : "Model: learning (\(model.modelStatus.examples) answers so far)")
                 .font(.caption).foregroundStyle(.secondary)

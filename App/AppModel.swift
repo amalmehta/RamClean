@@ -9,7 +9,8 @@ import SystemConfiguration
 /// scores apps, sends suggestions and carries out your answers.
 @MainActor
 final class AppModel: ObservableObject {
-    static let shared = AppModel()
+    static let shared = AppModel(directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("RamClean", isDirectory: true))
 
     // Not `private` where App/AppModel+*.swift use it; views only read.
 
@@ -56,6 +57,13 @@ final class AppModel: ObservableObject {
     /// Totals, per-section lists and lookups for `diskReport`, worked out once per change.
     @Published private(set) var diskOverview: DiskReport.Overview?
     @Published var diskScanStep: String?
+    /// What has been filling the disk, from the last two measurements of its folders.
+    @Published var diskGrowth: DiskGrowth?
+    var folderSizes: FolderSizeLog
+    var measuringFolders = false
+    /// When menu bar and background apps last ran, for telling unused apps apart.
+    private(set) var backgroundApps: BackgroundAppLog
+    private var lastForgot: Date?
     /// Items being moved to the Trash right now.
     @Published var trashingPaths: Set<String> = []
     /// The last batch moved to the Trash and where each one ended up, so it can be put back.
@@ -152,9 +160,9 @@ final class AppModel: ObservableObject {
     var checkingLicence = false
     var lastLicenceAlert = Date.distantPast
 
-    private init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        dataDirectory = base.appendingPathComponent("RamClean", isDirectory: true)
+    /// The app uses `shared`; tests make their own with a temporary folder.
+    init(directory: URL) {
+        dataDirectory = directory
         habitStore = HabitStore(directory: dataDirectory)
         model = DeadweightModel(directory: dataDirectory)
         kills = KillLedger(directory: dataDirectory)
@@ -173,6 +181,9 @@ final class AppModel: ObservableObject {
         scanMemory = ScanMemory(contentsOf: dataDirectory.appendingPathComponent("scan-memory.json"))
         try? FileManager.default.removeItem(at: dataDirectory.appendingPathComponent("home-walk.json")) // replaced by scan-memory.json
         diskHistory = DiskHistory(contentsOf: dataDirectory.appendingPathComponent("disk-history.json"))
+        folderSizes = FolderSizeLog(contentsOf: dataDirectory.appendingPathComponent("folder-sizes.json"))
+        backgroundApps = BackgroundAppLog(contentsOf: dataDirectory.appendingPathComponent("background-apps.json"), now: Date())
+        diskGrowth = folderSizes.growth
         // Last disk scan, so "What to clear" opens instantly; it refreshes in the background.
         if let data = try? Data(contentsOf: dataDirectory.appendingPathComponent("disk-report.json")),
            let saved = try? HabitStore.decoder.decode(DiskReport.self, from: data) {
@@ -184,6 +195,13 @@ final class AppModel: ObservableObject {
         licence = licensing.state()
         licenceRecord = licensing.record
     }
+
+#if DEBUG
+    /// For the page tests: shows these instead of what's running on this Mac.
+    func show(_ s: SystemSnapshot, _ apps: [Assessment], diskFullInDays days: Double?) {
+        system = s; assessments = apps; diskFullInDays = days
+    }
+#endif
 
     func start() {
         guard !started else { return }
@@ -325,6 +343,9 @@ final class AppModel: ObservableObject {
             RunningAppInfo(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier, name: $0.localizedName ?? "",
                            bundlePath: $0.bundleURL?.path, isRegular: $0.activationPolicy == .regular)
         }
+        if backgroundApps.note(running.filter { !$0.isRegular }.compactMap(\.bundleID), at: Date()) {
+            backgroundApps.save(to: dataDirectory.appendingPathComponent("background-apps.json"))
+        }
         let systemSampler = systemSampler, processSampler = processSampler, activeWork = activeWork, audioMonitor = audio, assertions = assertions
         samplingQueue.async {
             let snapshot = systemSampler.sample()
@@ -380,6 +401,8 @@ final class AppModel: ObservableObject {
         if diskHistory.record(free: snapshot.diskFree, at: now) { diskHistory.save(to: diskHistoryURL) }
         let floor = Int64(Double(snapshot.diskTotal) * (1 - prefs.diskAlertUsedPercent / 100))
         diskFullInDays = diskHistory.daysUntil(free: floor, now: now)
+        measureFoldersIfDue(free: snapshot.diskFree, now: now)
+        forgetGoneAppsIfDue(now: now)
         if !notificationsPaused { checkDiskForecast(snapshot, now: now) }
         for (r, outcome) in kills.expire(now: now) { resolve(r, outcome, at: now) }
         learnSettledQuits(now: now)
@@ -465,7 +488,7 @@ final class AppModel: ObservableObject {
                 self.notifier.withdraw(["suggest-\(key)", "force-\(key)"])
                 // An automatic clean sends one notice for everything it did, not one per app.
                 if let r = self.kills.noteTerminated(key: key, at: Date()), r.source != Self.autoCleanSource { self.announceQuit(r) }
-                if a.activationPolicy == .regular {
+                if a.activationPolicy == .regular, !TestBuild.isOne(path: a.bundleURL?.path) {
                     self.habitStore.noteClosed(key: key, at: Date())
                     self.habitStore.log(.terminated, key: key, name: Self.name(a), at: Date())
                     self.refreshEvents()
@@ -490,6 +513,7 @@ final class AppModel: ObservableObject {
                                      alwaysKept: alwaysKept, verdict: last?.verdict,
                                      wasInUse: foreground.wasInUse(key, at: now)),
               let features = last?.features,
+              !TestBuild.isOne(path: a.bundleURL?.path), habitStore.launches(of: key, on: now) < TestBuild.launchesPerDay,
               !ManualQuit.learnedToday(key, in: model.examples, now: now),
               licensing.state().unlocksActions // like a tapped answer, but never asks for a licence
         else { return }
@@ -511,8 +535,10 @@ final class AppModel: ObservableObject {
     private func launched(_ a: NSRunningApplication) {
         guard a.activationPolicy == .regular else { return }
         let key = Self.key(a), name = Self.name(a), now = Date()
-        habitStore.recordLaunch(key: key, name: name, at: now)
         notifier.withdraw(["quit-done-\(key)"]) // nothing left to relaunch
+        // One you're building opens over and over: not logged, and no sign you wanted the app back.
+        guard !TestBuild.isOne(path: a.bundleURL?.path) else { return }
+        habitStore.recordLaunch(key: key, name: name, at: now)
         if let hit = kills.noteLaunch(key: key, at: now) { resolve(hit.record, hit.outcome, at: now) }
         // Reopened soon after you quit it yourself: you wanted it, so that answer becomes "keep".
         // Within a couple of minutes it was only a restart, and nothing is learned.
@@ -640,13 +666,44 @@ final class AppModel: ObservableObject {
 
     /// Once: takes out answers learned from apps you only restarted, then retrains (`RestartCleanup`).
     private func removeRestartsOnce() {
-        guard !logCanBeTidied else { return }
+        guard !logCanBeTidied else { return removeTestBuildsOnce() }
         let directory = dataDirectory, model = model
         Task {
             await Task.detached(priority: .utility) { model.removeRestarts(events: HabitStore.allEvents(in: directory)) }.value
             UserDefaults.standard.set(true, forKey: Self.restartsRemovedKey)
+            removeTestBuildsOnce()
             modelStatus = model.status
             if !model.reload() { retrain() }
+        }
+    }
+
+    /// Once: takes out answers picked up from apps you were building (`TestBuild`), then retrains.
+    private func removeTestBuildsOnce() {
+        let done = "RamCleanTestBuildAnswersRemoved"
+        guard !UserDefaults.standard.bool(forKey: done) else { return }
+        let store = habitStore
+        let dropped = model.removeTestBuilds { store.launches(of: $0, on: $1) }
+        UserDefaults.standard.set(true, forKey: done)
+        modelStatus = model.status
+        if dropped > 0 { retrain() }
+    }
+
+    /// Once a day, forgets the usage of apps that haven't run for a while and aren't on this Mac
+    /// anymore (`HabitStore.idleApps`): deleted apps and old builds of your own.
+    private func forgetGoneAppsIfDue(now: Date) {
+        if let last = lastForgot, (0..<86_400).contains(now.timeIntervalSince(last)) { return }
+        lastForgot = now
+        let idle = habitStore.idleApps(now: now)
+        guard !idle.isEmpty else { return }
+        Task {
+            let gone = await Task.detached(priority: .utility) {
+                idle.filter { key in
+                    if key.hasPrefix("/") { return !FileManager.default.fileExists(atPath: key) }
+                    return !NSWorkspace.shared.urlsForApplications(withBundleIdentifier: key)
+                        .contains { !TestBuild.isOne(path: $0.path) && !$0.path.contains("/.Trash/") }
+                }
+            }.value
+            habitStore.forgetGone(gone)
         }
     }
 
@@ -659,9 +716,9 @@ final class AppModel: ObservableObject {
             case .cpu: sendAlert(AlertRecommender.cpu(s, list))
             case .disk:
                 switch DiskAlertSource.choose(scannedAt: diskReport?.scannedAt, scanning: diskScanStep != nil, now: now) {
-                case .current: sendAlert(AlertRecommender.disk(s, diskReport))
+                case .current: sendAlert(AlertRecommender.disk(s, diskReport, growth: diskGrowth))
                 case .savedThenRescan:
-                    sendAlert(AlertRecommender.disk(s, diskReport?.droppingMissing()))
+                    sendAlert(AlertRecommender.disk(s, diskReport?.droppingMissing(), growth: diskGrowth))
                     scanDisk(byUser: false)
                 case .waitForScan:
                     diskAlertWaitingForScan = true
@@ -678,7 +735,7 @@ final class AppModel: ObservableObject {
         guard DiskForecastAlert.isDue(enabled: prefs.alertsEnabled, fullInDays: diskFullInDays, lastSent: last, now: now),
               let days = diskFullInDays, let loss = diskHistory.lossPerDay(now: now) else { return }
         UserDefaults.standard.set(now, forKey: Self.lastForecastKey)
-        sendAlert(AlertRecommender.diskForecast(s, diskReport?.droppingMissing(), days: days, lossPerDay: loss))
+        sendAlert(AlertRecommender.diskForecast(s, diskReport?.droppingMissing(), growth: diskGrowth, days: days, lossPerDay: loss))
         if diskReport.map({ now.timeIntervalSince($0.scannedAt) > 6 * 3600 }) ?? true { scanDisk(byUser: false) }
     }
 
@@ -925,15 +982,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Trains in the RamClean Trainer helper bundled next to RamClean's own executable, then loads
-    /// the model it saved. Create ML never runs in RamClean, so its memory and threads don't stay.
+    /// Learns from your answers again. Quick, but it reads them all, so off the main thread.
     func retrain(qos: DispatchQoS.QoSClass = .utility) {
         isTraining = true
         lastTrained = Date()
         let model = model
-        let helper = Bundle.main.url(forAuxiliaryExecutable: "RamClean Trainer")
         DispatchQueue.global(qos: qos).async {
-            let status = model.train(helper: helper)
+            let status = model.train()
             DispatchQueue.main.async {
                 self.modelStatus = status
                 self.isTraining = false

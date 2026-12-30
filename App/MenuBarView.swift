@@ -57,13 +57,7 @@ struct MenuBarView: View {
                     }
                 }
             }
-            let waiting = dead.filter { !model.quitting.contains($0.group.habitKey) }
-            if waiting.count >= 2 {
-                let total = waiting.reduce(UInt64(0)) { $0 + $1.group.memoryBytes }
-                Button("Quit all \(waiting.count) · frees about \(Format.bytes(total))") { model.quitAll(waiting) }
-                .controlSize(.small)
-                .help("Quits every app RamClean thinks is deadweight, including any not shown above")
-            }
+            QuitAllButton(dead: dead)
             Divider()
             if let until = model.pausedUntil, model.notificationsPaused {
                 Button("Resume notifications (paused until \(until.formatted(date: .omitted, time: .shortened)))") { model.resumeNotifications() }

@@ -14,6 +14,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: swift test --package-path RamCleanCore
+  pages:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: ./scripts/test-pages.sh
   build:
     runs-on: macos-26
     timeout-minutes: 30
@@ -24,7 +31,7 @@ jobs:
       - name: Everything it needs is in the app
         run: |
           app=build/RamClean.app/Contents
-          for tool in "RamClean" "RamClean Trainer" "RamClean Keeper"; do
+          for tool in "RamClean" "RamClean Keeper"; do
             lipo "$app/MacOS/$tool" -verify_arch arm64 x86_64
           done
           plutil -lint "$app/Library/LaunchAgents/com.amalmehta.RamClean.Keeper.plist"

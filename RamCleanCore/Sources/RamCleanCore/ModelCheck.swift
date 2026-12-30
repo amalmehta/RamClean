@@ -38,18 +38,10 @@ public enum ModelCheck {
         return (train, test)
     }
 
-    /// Most times an answer is repeated by `balanced`.
-    static let maxRepeats = 8
-
-    /// `rows` with the rarer kind of answer repeated so both weigh about the same in training.
-    /// Quits outnumber keeps several times over (nobody tells RamClean about every app they leave
-    /// open), and trained on that as it is, the model would call nearly everything deadweight.
-    public static func balanced(_ rows: [TrainingExample]) -> [TrainingExample] {
-        let quits = rows.filter { $0.label == .deadweight }, keeps = rows.filter { $0.label == .keep }
-        guard !quits.isEmpty, !keeps.isEmpty else { return rows }
-        let (rare, common) = quits.count < keeps.count ? (quits, keeps.count) : (keeps, quits.count)
-        let extra = min(maxRepeats, Int((Double(common) / Double(rare.count)).rounded())) - 1
-        return rows + (0..<max(0, extra)).flatMap { _ in rare }
+    /// Learns from all but the newest answers and scores those, next to the rules of thumb.
+    public static func check(_ rows: [TrainingExample]) -> Result? {
+        guard let (train, test) = split(rows), let trial = UsageModel.fit(train) else { return nil }
+        return Result(tested: test.count, model: accuracy(test, score: trial.probability), rules: accuracy(test, score: HeuristicScorer.score))
     }
 
     /// Average of the share of quits and of keeps that `score` puts on the right side of a half.

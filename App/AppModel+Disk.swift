@@ -1,3 +1,4 @@
+import os
 import AppKit
 import RamCleanCore
 
@@ -13,13 +14,14 @@ extension AppModel {
         sizeCache.reuse = !fresh
         scanMemory.reuse = !fresh
         diskScanStep = "starting"
-        let askedKey = "RamCleanScannedProtectedFolders"
         var scanner = DiskScanner()
-        scanner.avoidProtectedFolders = !byUser && !UserDefaults.standard.bool(forKey: askedKey)
+        scanner.avoidProtectedFolders = !byUser && !UserDefaults.standard.bool(forKey: Self.scannedProtectedKey)
         scanner.sizeCache = sizeCache
         scanner.scanMemory = scanMemory
         scanner.staleDays = prefs.staleDays
         scanner.activeDays = prefs.activeDays
+        scanner.appRecord = AppRecord(habits: habitStore.habits.compactMapValues(\.lastActive),
+                                      watchingSince: habitStore.trackingSince, background: backgroundApps)
         let keep = prefs
         scanner.isKept = { keep.matches(keep.alwaysKeep + keep.workTools, $0) }
         scanner.runningAppPaths = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.path })
@@ -43,7 +45,7 @@ extension AppModel {
                 }
             })
             DispatchQueue.main.async {
-                if byUser { UserDefaults.standard.set(true, forKey: askedKey) }
+                if byUser { UserDefaults.standard.set(true, forKey: Self.scannedProtectedKey) }
                 self.diskReport = report
                 self.saveDiskReport()
                 self.diskScanStep = nil
@@ -53,11 +55,42 @@ extension AppModel {
                 waiters.forEach { $0(report) }
                 if self.diskAlertWaitingForScan, let s = self.system {
                     self.diskAlertWaitingForScan = false
-                    self.sendAlert(AlertRecommender.disk(s, report))
+                    self.sendAlert(AlertRecommender.disk(s, report, growth: self.diskGrowth))
                 }
                 // A scan's working memory is freed now, but malloc would keep the pages: each scan
                 // left ~5–13 MB on RamClean's footprint until they're handed back (2026-12-07).
                 DispatchQueue.global(qos: .background).async { MemoryFootprint.returnFreePages() }
+            }
+        }
+    }
+
+    /// Set once you've run a scan yourself, so macOS has already asked about Desktop and the like.
+    static let scannedProtectedKey = "RamCleanScannedProtectedFolders"
+
+    /// Measures where the disk space is once a day, and again when a lot goes at once, so an alert
+    /// can name what grew (`FolderSizeLog`). Takes minutes on a big home folder: at background priority,
+    /// macOS held its disk reads back so much that it took over half an hour.
+    func measureFoldersIfDue(free: Int64, now: Date) {
+        guard !measuringFolders, folderSizes.isDue(free: free, now: now) else { return }
+        measuringFolders = true
+        let roots = FolderSizes.roots(includeProtected: UserDefaults.standard.bool(forKey: Self.scannedProtectedKey))
+        let packagesURL = dataDirectory.appendingPathComponent("package-sizes.json")
+        DispatchQueue.global(qos: .utility).async {
+            let start = Date()
+            // Only in memory while measuring.
+            let sizes = autoreleasepool {
+                var known = PackageSizes(contentsOf: packagesURL)
+                let sizes = FolderSizes.measure(roots, free: free, known: &known, now: now)
+                known.save(to: packagesURL)
+                return sizes
+            }
+            Logger(subsystem: "com.amalmehta.RamClean", category: "disk").notice("Measured folders in \(Int(Date().timeIntervalSince(start))) s")
+            MemoryFootprint.returnFreePages()
+            DispatchQueue.main.async {
+                self.measuringFolders = false
+                self.folderSizes.add(sizes)
+                self.folderSizes.save(to: self.dataDirectory.appendingPathComponent("folder-sizes.json"))
+                self.diskGrowth = self.folderSizes.growth
             }
         }
     }
@@ -175,7 +208,7 @@ extension AppModel {
             done("RamClean doesn't have a command for this one."); return
         }
         guard allowed("Cleaning up") else { done(nil); return }
-        cleaningPaths.insert(item.path)
+        cleaningPaths.insert(item.id)
         DispatchQueue.global(qos: .userInitiated).async {
             var failure: String?
             do {
@@ -190,7 +223,7 @@ extension AppModel {
                 failure = error.localizedDescription
             }
             DispatchQueue.main.async {
-                self.cleaningPaths.remove(item.path)
+                self.cleaningPaths.remove(item.id)
                 if failure == nil {
                     self.habitStore.log(.cleanedUp, key: "disk", name: item.name,
                                         detail: "\(Format.bytes(UInt64(max(0, item.bytes ?? 0)))) · \(text)",

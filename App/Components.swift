@@ -2,6 +2,22 @@ import AppKit
 import RamCleanCore
 import SwiftUI
 
+/// Quits every app that looks like deadweight, after one confirmation. Shown for two or more.
+struct QuitAllButton: View {
+    @EnvironmentObject var model: AppModel
+    var dead: [Assessment]
+
+    var body: some View {
+        let waiting = dead.filter { !model.quitting.contains($0.group.habitKey) }
+        if waiting.count >= 2 {
+            let total = waiting.reduce(UInt64(0)) { $0 + $1.group.memoryBytes }
+            Button("Quit all \(waiting.count) · frees about \(Format.bytes(total))") { model.quitAll(waiting) }
+                .controlSize(.small)
+                .help("Quits every app RamClean thinks is deadweight, after asking once")
+        }
+    }
+}
+
 struct UsageBar: View {
     var title: String
     var value: Double // 0…1

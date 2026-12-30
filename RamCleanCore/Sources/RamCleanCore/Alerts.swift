@@ -171,17 +171,21 @@ public enum AlertRecommender {
     }
 
     /// The early warning: the disk isn't over its line yet, but will be in `days` at this rate.
-    public static func diskForecast(_ s: SystemSnapshot, _ report: DiskReport?, days: Double, lossPerDay: Double) -> AlertContent {
-        var content = disk(s, report)
+    public static func diskForecast(_ s: SystemSnapshot, _ report: DiskReport?, growth: DiskGrowth? = nil, days: Double, lossPerDay: Double) -> AlertContent {
+        var content = disk(s, report, growth: growth)
         let when = days < 1.5 ? "about a day" : "about \(Int(days.rounded())) days"
         content.title = "Disk will be full in \(when)"
         content.body = "Free space is shrinking by \(HumanFormat.bytes(UInt64(lossPerDay))) a day. " + content.body
         return content
     }
 
-    public static func disk(_ s: SystemSnapshot, _ report: DiskReport?) -> AlertContent {
+    public static func disk(_ s: SystemSnapshot, _ report: DiskReport?, growth: DiskGrowth? = nil) -> AlertContent {
         let title = "Disk is \(pct((1 - s.diskFreeFraction) * 100)) full"
         var body = "Only \(HumanFormat.bytes(UInt64(max(0, s.diskFree)))) free. "
+        // The cause first: what to clear is often somewhere else entirely.
+        if let grown = growth?.items.prefix(2), !grown.isEmpty {
+            body += "Grew most lately: " + grown.map { "\($0.name) (+\(HumanFormat.bytes(UInt64($0.bytes))))" }.joined(separator: ", ") + ". "
+        }
         guard let report else {
             return AlertContent(resource: .disk, title: title, body: body + "Open RamClean to see what to clear.", action: nil)
         }

@@ -1,6 +1,5 @@
 import XCTest
 @testable import RamCleanCore
-@testable import RamCleanTraining
 
 /// Restarts aren't answers, the model earns its weight, ignored suggestions space out, memory
 /// alerts wait for pressure, the log is tidied and Undo survives a restart.
@@ -104,23 +103,35 @@ final class SmarterLearningTests: XCTestCase {
         XCTAssertEqual(ModelCheck.weight(answers: 8, check: nil), 0.2, accuracy: 1e-9)
     }
 
-    func testTheRarerAnswerCountsAsMuchAsTheCommonOne() {
-        let rows = (0..<60).map { row("q\($0)", at: t0) } + (0..<10).map { row("k\($0)", .keep, at: t0) }
-        let b = ModelCheck.balanced(rows)
-        XCTAssertEqual(b.filter { $0.label == .keep }.count, 60)
-        XCTAssertEqual(b.filter { $0.label == .deadweight }.count, 60)
-        XCTAssertEqual(ModelCheck.balanced(Array(rows.prefix(61))).count, 60 + 8, "repeated at most 8 times")
-        XCTAssertEqual(ModelCheck.balanced(Array(rows.prefix(60))).count, 60)
+    func testTheRarerAnswerCountsAsMuchAsTheCommonOne() throws {
+        // Ten times as many quits: an app right between the two kinds still comes out even.
+        let few = (0..<10).map { _ in row("q", at: t0, idle: 600, avg: 1) } + (0..<10).map { _ in row("k", .keep, at: t0, idle: 30, avg: 60) }
+        let many = few + (0..<90).map { _ in row("q", at: t0, idle: 600, avg: 1) }
+        for rows in [few, many] {
+            let m = try XCTUnwrap(UsageModel.fit(rows))
+            let quit = m.probability(rows[0].features), keep = m.probability(rows[10].features)
+            XCTAssertGreaterThan(quit, 0.85)
+            XCTAssertLessThan(keep, 0.15)
+            XCTAssertEqual(quit + keep, 1, accuracy: 0.1)
+        }
+        XCTAssertNil(UsageModel.fit(Array(few.prefix(10))), "only one kind of answer")
+    }
+
+    func testTheModelMovesTheLineButNeverTurnsTheRulesAround() throws {
+        // Answers that go against the rules: kept when idle, quit when busy.
+        let rows = (0..<10).map { _ in row("q", at: t0, idle: 20, avg: 60) } + (0..<10).map { _ in row("k", .keep, at: t0, idle: 900, avg: 1) }
+        let m = try XCTUnwrap(UsageModel.fit(rows))
+        XCTAssertGreaterThanOrEqual(m.probability(rows[10].features), m.probability(rows[0].features))
     }
 
     func testTrainingReportsHowItDidAndSavesIt() throws {
         let model = DeadweightModel(directory: dir)
-        // You always quit one app and always keep another, whatever the numbers say.
+        // You quit sooner than the rules would: after an hour or so, not half a day.
         for i in 0..<20 {
-            model.add(row("quit.me", at: at(Double(i) * 60), idle: 30, avg: 60))
-            model.add(row("keep.me", .keep, at: at(Double(i) * 60), idle: 600, avg: 1))
+            model.add(row("quit.me", at: at(Double(i) * 60), idle: 45, avg: 1))
+            model.add(row("keep.me", .keep, at: at(Double(i) * 60), idle: 16, avg: 1))
         }
-        let s = Trainer.train(model)
+        let s = model.train()
         let check = try XCTUnwrap(s.check, s.message)
         XCTAssertEqual(check.tested, 8)
         XCTAssertGreaterThan(check.model, check.rules)

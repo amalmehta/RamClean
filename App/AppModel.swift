@@ -102,6 +102,7 @@ final class AppModel: ObservableObject {
     let scanMemory: ScanMemory
 
     private let processSampler = ProcessSampler()
+    private var runningApps = RunningAppList()
     private let systemSampler = SystemSampler()
     /// Lives on `samplingQueue` with the samplers.
     private let activeWork = ActiveWorkTracker()
@@ -321,12 +322,10 @@ final class AppModel: ObservableObject {
     func tick() {
         guard !sampling else { return }
         sampling = true
-        let running = NSWorkspace.shared.runningApplications.map {
-            RunningAppInfo(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier, name: $0.localizedName ?? "",
-                           bundlePath: $0.bundleURL?.path, isRegular: $0.activationPolicy == .regular)
-        }
+        let running = runningApps.list(NSWorkspace.shared.runningApplications)
         let systemSampler = systemSampler, processSampler = processSampler, activeWork = activeWork, audioMonitor = audio, assertions = assertions
         samplingQueue.async {
+            audioMonitor.warm() // answers while the processes are read
             let snapshot = systemSampler.sample()
             let tree = ProcessTree(processSampler.sample())
             let groups = AppGrouper.group(tree, apps: running)
@@ -367,7 +366,9 @@ final class AppModel: ObservableObject {
         menuBar.update(snapshot)
         setCalm(CheckSchedule.isCalm(snapshot, prefs: prefs))
         assessments = result
-        for a in result { lastAssessed[a.group.habitKey] = a }
+        // Only Dock apps: a quit is learned from only for those, and every other group (hundreds of
+        // background processes) was copied in on each check and never taken out.
+        for a in result where a.group.kind == .app { lastAssessed[a.group.habitKey] = a }
         // A "Quit?" already on screen is wrong once the app gets busy: take it back.
         let busyKeys = result.compactMap { a -> String? in
             guard case .protected(.busy) = a.verdict, lastNotified[a.group.habitKey] != nil else { return nil }
@@ -1019,6 +1020,35 @@ final class AppModel: ObservableObject {
     }
     private static func savePrefs(_ p: Preferences) {
         if let data = try? JSONEncoder().encode(p) { UserDefaults.standard.set(data, forKey: prefsKey) }
+    }
+}
+
+/// The running apps as plain values for grouping. An app's bundle ID, name and place don't change
+/// while it runs, and asking AppKit for them again for every app on every check took 6 ms on the
+/// main thread (2026-12-31), so they're kept by pid. Whether it has a Dock icon can change, and is
+/// asked each time.
+@MainActor
+struct RunningAppList {
+    private var known: [pid_t: RunningAppInfo] = [:]
+
+    mutating func list(_ apps: [NSRunningApplication]) -> [RunningAppInfo] {
+        var next: [pid_t: RunningAppInfo] = [:]
+        next.reserveCapacity(apps.count)
+        let list = apps.map { app -> RunningAppInfo in
+            let pid = app.processIdentifier, regular = app.activationPolicy == .regular
+            if var info = known[pid] {
+                info.isRegular = regular
+                next[pid] = info
+                return info
+            }
+            let info = RunningAppInfo(pid: pid, bundleID: app.bundleIdentifier, name: app.localizedName ?? "",
+                                      bundlePath: app.bundleURL?.path, isRegular: regular)
+            // An app that's still starting may not have its name or bundle yet: ask again next time.
+            if pid > 0, !info.name.isEmpty, info.bundlePath != nil { next[pid] = info }
+            return info
+        }
+        known = next
+        return list
     }
 }
 

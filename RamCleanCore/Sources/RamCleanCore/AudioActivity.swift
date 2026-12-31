@@ -76,14 +76,24 @@ public final class AudioMonitor: @unchecked Sendable {
     public func pids(now: Date = Date(), wait: TimeInterval = 1) -> Set<Int32> {
         lock.lock()
         let age = now.timeIntervalSince(readAt)
-        // Without the notices, read every time, as before.
-        if listening, !changed, age >= 0, age < Self.resync { defer { lock.unlock() }; return playing }
+        // Without the notices, read every time, as before. A read already under way (`warm`) is waited for.
+        if pending == nil, listening, !changed, age >= 0, age < Self.resync { defer { lock.unlock() }; return playing }
         let group = startReading(now: now), late = overdue
         lock.unlock()
         let answered = group.wait(timeout: .now() + (late ? 0 : wait)) == .success
         lock.lock(); defer { lock.unlock() }
         if !answered, pending === group { overdue = true }
         return playing
+    }
+
+    /// Starts a read now if one is due, without waiting for it, so Core Audio answers while the
+    /// caller does other work (reading processes) and `pids` finds the answer ready: its server
+    /// takes 15-80 ms to reply, which was otherwise added to the check.
+    public func warm(now: Date = Date()) {
+        lock.lock(); defer { lock.unlock() }
+        let age = now.timeIntervalSince(readAt)
+        if listening, !changed, age >= 0, age < Self.resync { return }
+        _ = startReading(now: now)
     }
 
     /// Asks again, whatever the notices say. Nil if Core Audio doesn't answer in time, which means

@@ -58,7 +58,7 @@ flowchart TD
 | Part | File | What it does |
 |---|---|---|
 | App model | `App/AppModel.swift` | Runs the timer, samples off the main thread, judges apps, quits them, records answers and retrains the model. |
-| Process sampler | `RamCleanCore/Sources/RamCleanCore/ProcessSampler.swift` | Reads every process you own through libproc: parent, name, path, memory footprint and CPU %. |
+| Process sampler | `RamCleanCore/Sources/RamCleanCore/ProcessSampler.swift` | Lists every process you own with one `sysctl`, then reads each one's memory footprint and CPU time through libproc. |
 | System sampler | `RamCleanCore/Sources/RamCleanCore/SystemSampler.swift` | Reads memory used, memory pressure, swap, total CPU and free disk. |
 | Audio activity | `RamCleanCore/Sources/RamCleanCore/AudioActivity.swift` | Knows which processes are playing sound, from Core Audio's notices. |
 | App grouper | `RamCleanCore/Sources/RamCleanCore/AppGrouper.swift` | Folds helper processes into their app and links terminal commands to the app hosting them. |
@@ -114,7 +114,7 @@ flowchart TD
     SPOT --> BULK
 ```
 
-**Memory footprint and CPU from time deltas.** A process's *physical footprint* is the memory macOS counts against it, the same "Memory" number Activity Monitor shows. RamClean reads it with `proc_pid_rusage`, along with the total CPU time the process has used. CPU % is how much that CPU time grew since the last sample, divided by the wall-clock time between samples. A process that started since the last sample gets its average over its short life, so a new compile step doesn't read as idle. A process's path and name are read once and reused on later checks, as long as its pid, start time and kernel name match (an `exec` changes the name). Lives in `RamCleanCore/Sources/RamCleanCore/ProcessSampler.swift`.
+**Memory footprint and CPU from time deltas.** A process's *physical footprint* is the memory macOS counts against it, the same "Memory" number Activity Monitor shows. RamClean lists your processes with one `sysctl` call (pid, parent, start time, short name), then reads each one's footprint with `proc_pid_rusage`, along with the total CPU time the process has used. CPU % is how much that CPU time grew since the last sample, divided by the wall-clock time between samples. A process that started since the last sample gets its average over its short life, so a new compile step doesn't read as idle. A process's path and name are read once and reused on later checks, as long as its pid, start time and kernel name match (an `exec` changes the name). Lives in `RamCleanCore/Sources/RamCleanCore/ProcessSampler.swift`.
 
 $$\text{cpu\%} = \frac{\Delta t_{\text{cpu}}}{\Delta t_{\text{wall}}} \times 100$$
 

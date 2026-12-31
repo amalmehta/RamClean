@@ -37,7 +37,7 @@ RamClean/
 ├── RamCleanCore/                 All the logic, as a Swift package (swift test)
 │   ├── Package.swift
 │   ├── Sources/RamCleanCore/
-│   │   ├── ProcessSampler.swift  Per-process memory, CPU and terminal info (libproc); paths reused between checks
+│   │   ├── ProcessSampler.swift  Per-process memory, CPU and terminal info (one sysctl list + libproc); paths reused between checks
 │   │   ├── SystemSampler.swift   Memory, pressure, swap, CPU, disk (the costly free-space figure every 5 min)
 │   │   ├── CheckSchedule.swift   How often to check (relaxed while calm or away), timer tolerance, memory relief, when to retrain
 │   │   ├── ActiveWork.swift      Busy check: builds, Claude Code, audio, sleep assertions
@@ -84,7 +84,9 @@ RamClean/
 │       ├── HabitStoreSpeedTests.swift Habit log per-check costs: stats from day keys, five-minute save
 │       ├── LighterChecksTests.swift  Calm schedule, resting processes, audio notices, a stuck audio server, log and answer limits
 │       ├── KeepAliveTests.swift  Reopen rules, one-copy lock, full disk (a real 1 MB volume), damaged files
+│       ├── FasterChecksTests.swift   The cheaper check gives the same answers: sampler, grouping, CPU averages, features
 │       ├── SampleBenchmark.swift Opt-in timing of a live check (RAMCLEAN_BENCH=1)
+│       ├── CheckBenchmark.swift  Opt-in CPU time of each stage of a check (RAMCLEAN_BENCH=1)
 │       └── ScanBenchmark.swift   Opt-in timing and memory left by a real disk scan (RAMCLEAN_BENCH=1)
 ├── site/                         The product website (static HTML, light and dark, phone-friendly)
 │   ├── index.html                Landing page: screenshots, free download, pay what you want, first-open help

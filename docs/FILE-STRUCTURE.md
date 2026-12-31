@@ -44,6 +44,7 @@ RamClean/
 │   │   ├── AudioActivity.swift   Which processes are playing audio, kept current by Core Audio's notices
 │   │   ├── ProcessTree.swift     Who started whom, built once per check
 │   │   ├── AppGrouper.swift      Helpers → apps; terminal work → hosting app
+│   │   ├── RunningAppCache.swift The running-app list kept between checks; read afresh once a minute
 │   │   ├── Preferences.swift     Every setting and its default
 │   │   ├── HabitStore.swift      Habit log and activity diary
 │   │   ├── KeepAlive.swift       When the Keeper reopens RamClean, the quit marker, the one-copy lock
@@ -85,6 +86,7 @@ RamClean/
 │       ├── LighterChecksTests.swift  Calm schedule, resting processes, audio notices, a stuck audio server, log and answer limits
 │       ├── KeepAliveTests.swift  Reopen rules, one-copy lock, full disk (a real 1 MB volume), damaged files
 │       ├── FasterChecksTests.swift   The cheaper check gives the same answers: sampler, grouping, CPU averages, features
+│       ├── RunningAppCacheTests.swift   When the kept app list is followed and when it's read again
 │       ├── SampleBenchmark.swift Opt-in timing of a live check (RAMCLEAN_BENCH=1)
 │       ├── CheckBenchmark.swift  Opt-in CPU time of each stage of a check (RAMCLEAN_BENCH=1)
 │       └── ScanBenchmark.swift   Opt-in timing and memory left by a real disk scan (RAMCLEAN_BENCH=1)

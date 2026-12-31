@@ -102,7 +102,7 @@ final class AppModel: ObservableObject {
     let scanMemory: ScanMemory
 
     private let processSampler = ProcessSampler()
-    private var runningApps = RunningAppList()
+    private let runningApps = RunningAppList()
     private let systemSampler = SystemSampler()
     /// Lives on `samplingQueue` with the samplers.
     private let activeWork = ActiveWorkTracker()
@@ -322,7 +322,7 @@ final class AppModel: ObservableObject {
     func tick() {
         guard !sampling else { return }
         sampling = true
-        let running = runningApps.list(NSWorkspace.shared.runningApplications)
+        let running = runningApps.list()
         let systemSampler = systemSampler, processSampler = processSampler, activeWork = activeWork, audioMonitor = audio, assertions = assertions
         samplingQueue.async {
             audioMonitor.warm() // answers while the processes are read
@@ -1023,32 +1023,46 @@ final class AppModel: ObservableObject {
     }
 }
 
-/// The running apps as plain values for grouping. An app's bundle ID, name and place don't change
-/// while it runs, and asking AppKit for them again for every app on every check took 6 ms on the
-/// main thread (2026-12-31), so they're kept by pid. Whether it has a Dock icon can change, and is
-/// asked each time.
+/// The running apps as plain values for grouping. AppKit forgets what it knows about every app
+/// each time the run loop turns, so reading even one detail of each of 103 apps on every check
+/// took 14 ms on the main thread (2026-12-31). The list is kept instead: macOS says which apps
+/// opened and closed, and only those are read. Everything is read again once a minute
+/// (`RunningAppCache.refreshEvery`), which is how an app that gains or loses its Dock icon while
+/// running is noticed.
 @MainActor
-struct RunningAppList {
-    private var known: [pid_t: RunningAppInfo] = [:]
+final class RunningAppList {
+    private var cache = RunningAppCache()
+    private var watch: NSKeyValueObservation?
 
-    mutating func list(_ apps: [NSRunningApplication]) -> [RunningAppInfo] {
-        var next: [pid_t: RunningAppInfo] = [:]
-        next.reserveCapacity(apps.count)
-        let list = apps.map { app -> RunningAppInfo in
-            let pid = app.processIdentifier, regular = app.activationPolicy == .regular
-            if var info = known[pid] {
-                info.isRegular = regular
-                next[pid] = info
-                return info
+    init() {
+        watch = NSWorkspace.shared.observe(\.runningApplications, options: [.new, .old]) { [weak self] _, change in
+            let kind = change.kind, added = change.newValue ?? [], gone = change.oldValue ?? []
+            // AppKit sends these on the main thread; anything else just asks for a full read.
+            guard Thread.isMainThread else {
+                Task { @MainActor in self?.cache.invalidate() }
+                return
             }
-            let info = RunningAppInfo(pid: pid, bundleID: app.bundleIdentifier, name: app.localizedName ?? "",
-                                      bundlePath: app.bundleURL?.path, isRegular: regular)
-            // An app that's still starting may not have its name or bundle yet: ask again next time.
-            if pid > 0, !info.name.isEmpty, info.bundlePath != nil { next[pid] = info }
-            return info
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                switch kind {
+                case .insertion: for app in added { self.cache.add(Self.info(app)) }
+                case .removal: for app in gone { self.cache.remove(pid: app.processIdentifier) }
+                default: self.cache.invalidate()
+                }
+            }
         }
-        known = next
-        return list
+    }
+
+    func list(now: Date = Date()) -> [RunningAppInfo] {
+        if cache.needsRefresh(now: now) {
+            cache.replace(NSWorkspace.shared.runningApplications.map(Self.info), now: now)
+        }
+        return cache.apps
+    }
+
+    private static func info(_ app: NSRunningApplication) -> RunningAppInfo {
+        RunningAppInfo(pid: app.processIdentifier, bundleID: app.bundleIdentifier, name: app.localizedName ?? "",
+                       bundlePath: app.bundleURL?.path, isRegular: app.activationPolicy == .regular)
     }
 }
 

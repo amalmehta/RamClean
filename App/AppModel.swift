@@ -342,7 +342,7 @@ final class AppModel: ObservableObject {
             let audio = audioMonitor.pids(now: now)
             // Which apps are mid-build, running an agent, playing sound or keeping the Mac awake:
             // worked out here, once per check, so judging on the main thread only looks it up.
-            var found = activeWork.update(groups: groups, tree: tree, assertions: assertions.read(now: now),
+            var found = activeWork.update(groups: groups, tree: tree, assertions: assertions.latest(now: now),
                                           audioPIDs: audio, now: now)
             BuildPause.markBusy(&found, groups: groups, tree: tree, paused: pausedPIDs)
             let busy = found

@@ -5,6 +5,8 @@ import IOKit.pwr_mgt
 public enum ActiveWorkReason: Equatable, Sendable {
     /// A compiler, bundler or build driver in its process tree has been working.
     case building(tool: String)
+    /// A build in its process tree is one RamClean paused: using no CPU, but not finished.
+    case buildPaused
     /// Claude Code inside it is running commands or tools.
     case agentRunning
     case playingAudio
@@ -14,6 +16,7 @@ public enum ActiveWorkReason: Equatable, Sendable {
     public var text: String {
         switch self {
         case .building(let tool): return "Building (\(tool))"
+        case .buildPaused: return "Build paused by RamClean"
         case .agentRunning: return "Claude Code is running tasks"
         case .playingAudio: return "Playing audio"
         case .preventingSleep: return "Keeping the Mac awake"
@@ -24,6 +27,7 @@ public enum ActiveWorkReason: Equatable, Sendable {
     public var detail: String {
         switch self {
         case .building(let tool): return "\(tool) is working in its process tree."
+        case .buildPaused: return "RamClean paused a build here because too many were running together. It starts again as the others finish."
         case .agentRunning: return "A Claude Code session inside it has busy child processes."
         case .playingAudio: return "It's sending sound to an output device."
         case .preventingSleep(let name): return name.isEmpty ? "It's stopping the Mac from sleeping." : "It's stopping the Mac from sleeping (\(name))."

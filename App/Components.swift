@@ -113,6 +113,7 @@ struct BusyBadge: View {
     static func symbol(_ work: ActiveWorkReason) -> String {
         switch work {
         case .building: return "hammer.fill"
+        case .buildPaused: return "pause.circle.fill"
         case .agentRunning: return "terminal.fill"
         case .playingAudio: return "speaker.wave.2.fill"
         case .preventingSleep: return "cup.and.saucer.fill"

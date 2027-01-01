@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
             AlwaysOpen.shared.noteTerminating()
+            AppModel.shared.resumeAllBuilds()
             AppModel.shared.saveHabits()
         }
     }

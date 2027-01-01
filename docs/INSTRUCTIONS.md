@@ -55,7 +55,7 @@ To time a real disk scan of your home folder, step by step:
 cd RamCleanCore && RAMCLEAN_BENCH=1 swift test --filter ScanBenchmark
 ```
 
-The 202 tests (4 opt-in benchmarks are skipped) cover automatic cleaning (when it runs, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, Create ML training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
+The 230 tests (4 opt-in benchmarks are skipped) cover automatic cleaning (when it runs, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, Create ML training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
 
 ## Using it
 
@@ -72,7 +72,13 @@ log show --last 1d --info --predicate 'subsystem == "com.amalmehta.RamClean"'
 - CPU stays at **97%** or more for **2 minutes**
 - the disk is **99%** full
 
-Each alert names what to do: the idle apps to quit (with how much they'd free), the busiest app if nothing is idle, or what to clear on disk. Disk advice covers rebuildable caches, build files in projects you've stopped working on, apps you haven't opened in months, and old big files to move to an external drive.
+Each alert names what to do: the idle apps to quit (with how much they'd free), the busiest app if nothing is idle, or what to clear on disk.
+
+**Too many builds at once.** When the CPU alert fires while more than **3** builds are running together, quitting an idle app wouldn't help, so the alert says so instead and names the projects that are building ("SparkForge ×3, RamClean ×2, Ridge Run"). A build is `xcodebuild`, Xcode's own build service, `swift build` or `swift test`, `cargo`, `make`, `ninja`, `cmake` or `bazel`, together with the compilers it started, while it's using at least 10% of a core. Change the limit in Settings → Thresholds.
+
+The alert's **Pause N builds** button stops the newest builds over the limit where they are; the ones that started first, and are closest to finishing, keep going. A paused build isn't ended: it keeps its place and carries on from the same point. RamClean starts paused builds again one at a time as the running ones finish. **Resume now** on the "Paused N builds" notice, or **Resume N paused builds** in the menu bar, starts them all at once. They also start again whenever RamClean quits, and when it next opens if it crashed, so nothing stays paused for good. While a build is paused, anything waiting for it waits too, and a tool with its own time limit (a Claude Code command, a CI script) may give up on it.
+
+Disk advice covers rebuildable caches, build files in projects you've stopped working on, apps you haven't opened in months, and old big files to move to an external drive.
 
 Alert buttons:
 - **The top fix:** "Quit Spotify", or "Trash uv" for the biggest rebuildable cache. It's always recoverable; a quit is polite first, then Force Quit is offered.
@@ -141,7 +147,7 @@ Menu bar apps, command-line tools and background processes are listed in a colla
 
 **Settings (⌘,)**
 - **General:** always open, notifications on/off, test notification, **Clean up automatically**, how long an app must sit idle, how often build folders are cleared, check interval, Force Quit delay.
-- **Thresholds:** when to suggest apps (memory trigger, minimum app size, CPU hog level, deadweight score, cooldowns), threshold alerts (memory, CPU and how long, disk, reminder interval), and what counts as unused (not opened for N days) versus active work (touched within N days).
+- **Thresholds:** when to suggest apps (memory trigger, minimum app size, CPU hog level, deadweight score, cooldowns), threshold alerts (memory, CPU and how long, how many builds at once, disk, reminder interval), and what counts as unused (not opened for N days) versus active work (touched within N days).
 - **Protection:** recent-use window, busy work tools and their CPU level, menu bar utilities, always-keep list, and the editable list of work tools (bundle IDs; `com.jetbrains.*` matches a prefix).
 - **Data:** where data lives, Show in Finder, clear habit history, reset preferences.
 - **Licence:** trial days left, licensed, licensed offline, or expired; **Buy**; paste a licence key and **Activate**; **Check Now** and **Deactivate on This Mac…**. General also has **Check for Updates…** and automatic update checks (also in the RamClean menu).
@@ -159,6 +165,7 @@ Everything stays in `~/Library/Application Support/RamClean/`. The only things s
 | `habits.json` | Seconds in front per app per day, launches, last active, your answer counts (60 days kept) |
 | `events.jsonl` | Activity log, one JSON event per line (apps opening and closing are kept 14 days, suggestions and alerts 90; your answers stay) |
 | `undo.json` | The last automatic clean, so Undo still works after a restart |
+| `paused-builds.json` | Builds RamClean has paused, so they can be started again after a crash; removed when none are paused |
 | `training.jsonl` | Your answers: each app's features at that moment and Quit / Keep |
 | `meta.json` | When RamClean started watching |
 | `disk-report.json` | The last disk scan, so "What to clear" opens instantly |

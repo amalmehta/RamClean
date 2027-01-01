@@ -57,6 +57,9 @@ public struct Preferences: Codable, Equatable, Sendable {
     /// While you're away, restart apps whose memory has swollen (see `AwayRestartPolicy`). Off
     /// until you turn it on.
     public var restartSwollenWhileAway = false
+    /// Tell you when an app has stopped responding for a few minutes (see `StuckWatch`). Off
+    /// until you turn it on.
+    public var noticeStuckApps = false
     /// Which one-time moves of saved settings have run (see `migrate`). Saved settings from
     /// before this field existed read as 0.
     public var revision = Preferences.currentRevision
@@ -115,6 +118,7 @@ public struct Preferences: Codable, Equatable, Sendable {
         autoCleanIdleMinutes = v(.autoCleanIdleMinutes, autoCleanIdleMinutes)
         easeEnabled = v(.easeEnabled, easeEnabled)
         restartSwollenWhileAway = v(.restartSwollenWhileAway, restartSwollenWhileAway)
+        noticeStuckApps = v(.noticeStuckApps, noticeStuckApps)
         alwaysKeep = v(.alwaysKeep, alwaysKeep)
         workTools = v(.workTools, workTools)
         revision = (try? c.decodeIfPresent(Int.self, forKey: .revision)).flatMap { $0 } ?? 0

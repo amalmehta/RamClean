@@ -27,7 +27,7 @@ final class AppModel: ObservableObject {
     private var freedClears: Task<Void, Never>?
     @Published private(set) var modelStatus = ModelStatus()
     @Published private(set) var events: [HabitEvent] = []
-    @Published private(set) var awaitingForceQuit: Set<String> = []
+    @Published var awaitingForceQuit: Set<String> = []
     /// Apps asked to quit that haven't exited yet, so their Quit button can show progress.
     @Published var quitting: Set<String> = []
     /// Protected apps you chose to quit, with the memory each was using, until they exit.
@@ -477,6 +477,7 @@ final class AppModel: ObservableObject {
         checkThresholds(snapshot, result, now: now)
         checkAutoClean(snapshot, result, now: now)
         checkAwayRestart(result, now: now)
+        checkStuck(result, now: now)
         updateLicence()
     }
 
@@ -1020,6 +1021,7 @@ final class AppModel: ObservableObject {
         kills.markForced(key: key)
         apps.forEach { $0.forceTerminate() }
         awaitingForceQuit.remove(key)
+        stuckWatch.remove(key)
         if let name = apps.first.map(Self.name) {
             habitStore.log(.forceQuit, key: key, name: name, at: Date())
             refreshEvents()
@@ -1096,6 +1098,10 @@ final class AppModel: ObservableObject {
             return await group.allSatisfy { $0 }
         }
     }
+
+    /// Apps that have stopped responding by themselves (see `checkStuck`).
+    var stuckWatch = StuckWatch()
+    var stuckChecking = false
 
     private nonisolated static let axTimeout: Float = 0.25
 

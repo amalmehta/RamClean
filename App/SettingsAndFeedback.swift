@@ -74,6 +74,13 @@ private struct GeneralSettings: View {
                      : "Not running yet: it needs Accessibility access (below) to see unsaved changes.")
                     .font(.caption).foregroundStyle(.orange)
             }
+            Toggle("Tell me when an app stops responding", isOn: $model.prefs.noticeStuckApps)
+            Text("An app in the background that hasn't answered for 3 minutes gets one notification with a Force Quit button, so you find out when it happens rather than when you next need the app. RamClean never force quits by itself, since that loses unsaved work. The notification goes away if the app recovers. Nothing is checked while the Mac is overloaded, when every app answers late.")
+                .font(.caption).foregroundStyle(.secondary)
+            if model.prefs.noticeStuckApps && !trusted {
+                Text("Not running yet: it needs Accessibility access (below) to ask apps whether they're answering.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
             Picker("Check every", selection: $model.prefs.checkInterval) {
                 ForEach([5.0, 10, 15, 30, 60, 120], id: \.self) { Text("\(Int($0)) seconds").tag($0) }
             }

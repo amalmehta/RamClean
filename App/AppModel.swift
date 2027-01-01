@@ -1295,6 +1295,8 @@ final class MenuBarStatus: ObservableObject {
         write()
     }
 
+    private static let digits = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+
     /// Finds the button SwiftUI made for the menu bar item and takes over its text.
     func adopt() {
         guard button == nil else { return }
@@ -1312,7 +1314,7 @@ final class MenuBarStatus: ObservableObject {
         }
         button = found
         found.imagePosition = .imageLeading
-        found.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        found.font = Self.digits
         watch = found.observe(\.title) { [weak self] _, _ in
             // SwiftUI just redrew its label and cleared the number. Put it back once it's finished.
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.write() } }
@@ -1324,6 +1326,9 @@ final class MenuBarStatus: ObservableObject {
     private func write() {
         guard let button else { return }
         let wanted = text
+        // SwiftUI puts its own font back when it redraws the label, and the item then changes width
+        // with the digits (67-70 points seen, 2026-12-31).
+        if button.font != Self.digits { button.font = Self.digits }
         if button.title != wanted { button.title = wanted }
     }
 }

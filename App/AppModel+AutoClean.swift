@@ -37,6 +37,43 @@ extension AppModel {
         }
     }
 
+    /// A heavy app just opened (a work tool, or one last seen over a gigabyte) while memory is
+    /// filling: quit the idle deadweight apps now rather than at the next sweep, small ones too,
+    /// so the room is there before the new app needs it. Same rules as the sweep otherwise (same
+    /// idle wait, every protection, unsaved-changes check), one notice with Undo.
+    func makeRoom(for key: String, name: String, bundleID: String?, now: Date) {
+        let policy = AutoCleanPolicy(prefs: prefs)
+        let heavy = policy.isHeavy(bundleID: bundleID, lastSeenMB: heavyPeakMB[key])
+        guard !autoCleaning, !notificationsPaused, let s = system, licensing.state().unlocksActions,
+              let plan = policy.makeRoom(heavy: heavy, clock: autoCleanClock, system: s, now: now) else { return }
+        let candidates = policy.appsToQuit(assessments, minMB: AutoCleanPolicy.makeRoomMinMB, excluding: key)
+        guard !candidates.isEmpty else { return }
+        autoCleaning = true
+        autoCleanClock.ran(plan, at: now)
+        if let data = try? JSONEncoder().encode(autoCleanClock) { UserDefaults.standard.set(data, forKey: Self.autoCleanClockKey) }
+        Task {
+            var quit: [QuitApp] = []
+            for a in candidates {
+                if await autoQuit(a, now: now) { quit.append(QuitApp(key: a.group.habitKey, name: a.group.name, bytes: a.group.memoryBytes)) }
+            }
+            autoCleaning = false
+            guard let done = AutoCleanUndo.after(lastAutoClean, quit: quit, trashed: [], trigger: .makeRoom, madeRoomFor: name, at: now) else { return }
+            lastAutoClean = done.undo
+            notifier.autoCleaned(done.notice)
+        }
+    }
+
+    /// Remembers Dock apps seen at a gigabyte or more, for `makeRoom`.
+    func noteHeavyApps(_ list: [Assessment]) {
+        var changed = false
+        for a in list where a.group.kind == .app && a.group.memoryMB >= AutoCleanPolicy.heavyMB
+            && a.group.memoryMB > (heavyPeakMB[a.group.habitKey] ?? 0) * 1.1 {
+            heavyPeakMB[a.group.habitKey] = a.group.memoryMB
+            changed = true
+        }
+        if changed { UserDefaults.standard.set(heavyPeakMB, forKey: Self.heavyPeakKey) }
+    }
+
     /// Quits one app with nobody asked, if it's still safe to: not in front, and no unsaved
     /// changes (checked through Accessibility; without it, the app's own save prompt is the
     /// backstop). Nothing is learned from the quit itself, since it wasn't your answer.

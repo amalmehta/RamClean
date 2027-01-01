@@ -63,7 +63,29 @@ private struct GeneralSettings: View {
                     }
                 }
             }
-            Text("Every 15 minutes, quits apps marked deadweight that you haven't used for \(Format.duration(minutes: model.prefs.autoCleanIdleMinutes)) and that have no unsaved changes. A shorter wait frees memory sooner; a longer one quits fewer apps you were coming back to. Every \(Int(model.prefs.autoCleanHours)) hours, or sooner if the disk is on course to fill within 3 days, it also moves build folders of projects untouched for \(Int(model.prefs.activeDays)) days to the Trash. A notification says what it did, and Undo is on it and at the top of the Activity Log.")
+            Text("Every 15 minutes, quits apps marked deadweight that you haven't used for \(Format.duration(minutes: model.prefs.autoCleanIdleMinutes)) and that have no unsaved changes. A shorter wait frees memory sooner; a longer one quits fewer apps you were coming back to. Every \(Int(model.prefs.autoCleanHours)) hours, or sooner if the disk is on course to fill within 3 days, it also moves build folders of projects untouched for \(Int(model.prefs.activeDays)) days to the Trash. A notification says what it did, and Undo is on it and at the top of the Activity Log. While this is on, RamClean doesn't send \"Quit?\" notifications about apps it will quit this way, unless macOS says memory is short; they stay in the menu bar panel with a Quit button.")
+                .font(.caption).foregroundStyle(.secondary)
+            Toggle("Ease apps that are busy in the background", isOn: $model.prefs.easeEnabled)
+            Text("An app you haven't used for \(Format.duration(minutes: model.prefs.recentUseMinutes)) that averages \(Int(model.prefs.cpuHogPercent))% CPU or more (half that on battery, in Low Power Mode or when the Mac is running hot) is moved behind everything else instead of being asked about: it keeps its windows as they are and gets full speed back the moment you switch to it. While the Mac is overloaded (twice as much wanting to run as it has cores) nothing is eased and eased apps get their speed back, since they would otherwise get almost no time at all; short of that, an eased app's background work (a sync, a download) can still be slow. Apps that are building, playing audio, keeping the Mac awake or on your always-keep list are left alone. Nothing is quit, so there's no notification; the Activity Log says what was eased.")
+                .font(.caption).foregroundStyle(.secondary)
+            Toggle("Restart swollen apps while I'm away", isOn: $model.prefs.restartSwollenWhileAway)
+            Text("When the screen has been locked or asleep for 10 minutes, an app you keep whose memory has grown by 1 GB or more (and at least doubled) is quit and opened again, so you come back to the same app, lighter. Never an app with unsaved changes, one that's busy, the one left in front, or one on your always-keep list; each app at most once a day. A notification says what was restarted when you're back.")
+                .font(.caption).foregroundStyle(.secondary)
+            if model.prefs.restartSwollenWhileAway && (!AppModel.macKeepsWindows || !trusted) {
+                Text(!AppModel.macKeepsWindows
+                     ? "Not running yet: macOS is set to close an app's windows when it quits, so a restarted app would come back empty. Turn off \"Close windows when quitting an application\" in System Settings → Desktop & Dock. Browsers also need their own \"reopen tabs\" setting."
+                     : "Not running yet: it needs Accessibility access (below) to see unsaved changes.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            Toggle("Tell me when an app stops responding", isOn: $model.prefs.noticeStuckApps)
+            Text("An app in the background that hasn't answered for 3 minutes gets one notification with a Force Quit button, so you find out when it happens rather than when you next need the app. RamClean never force quits by itself, since that loses unsaved work. The notification goes away if the app recovers. Nothing is checked while the Mac is overloaded, when every app answers late.")
+                .font(.caption).foregroundStyle(.secondary)
+            if model.prefs.noticeStuckApps && !trusted {
+                Text("Not running yet: it needs Accessibility access (below) to ask apps whether they're answering.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            Toggle("Hold questions while I'm on a call", isOn: $model.prefs.holdQuestionsOnCalls)
+            Text("While an app is using the microphone (a call, a recording), RamClean doesn't ask \"Quit…?\", and the weekly summary, the disk forecast and stopped-responding notices wait too. They come once the microphone is let go, if they're still true; after two hours of one stretch they come anyway. Alerts that the Mac is struggling right now, and answers to something you did, aren't held.")
                 .font(.caption).foregroundStyle(.secondary)
             Picker("Check every", selection: $model.prefs.checkInterval) {
                 ForEach([5.0, 10, 15, 30, 60, 120], id: \.self) { Text("\(Int($0)) seconds").tag($0) }

@@ -51,6 +51,17 @@ public struct Preferences: Codable, Equatable, Sendable {
     public var autoCleanHours: Double = 6
     /// An app must have been out of front this long before it's quit automatically.
     public var autoCleanIdleMinutes: Double = 60
+    /// Slow down apps burning CPU in the background (background priority) instead of asking about
+    /// them; full speed again when you switch to one. Off until you turn it on.
+    public var easeEnabled = false
+    /// While you're away, restart apps whose memory has swollen (see `AwayRestartPolicy`). Off
+    /// until you turn it on.
+    public var restartSwollenWhileAway = false
+    /// Tell you when an app has stopped responding for a few minutes (see `StuckWatch`). Off
+    /// until you turn it on.
+    public var noticeStuckApps = false
+    /// While an app is using the microphone (a call, a recording), questions wait (see `CallHold`).
+    public var holdQuestionsOnCalls = true
     /// Which one-time moves of saved settings have run (see `migrate`). Saved settings from
     /// before this field existed read as 0.
     public var revision = Preferences.currentRevision
@@ -107,6 +118,10 @@ public struct Preferences: Codable, Equatable, Sendable {
         autoCleanEnabled = v(.autoCleanEnabled, autoCleanEnabled)
         autoCleanHours = v(.autoCleanHours, autoCleanHours)
         autoCleanIdleMinutes = v(.autoCleanIdleMinutes, autoCleanIdleMinutes)
+        easeEnabled = v(.easeEnabled, easeEnabled)
+        restartSwollenWhileAway = v(.restartSwollenWhileAway, restartSwollenWhileAway)
+        noticeStuckApps = v(.noticeStuckApps, noticeStuckApps)
+        holdQuestionsOnCalls = v(.holdQuestionsOnCalls, holdQuestionsOnCalls)
         alwaysKeep = v(.alwaysKeep, alwaysKeep)
         workTools = v(.workTools, workTools)
         revision = (try? c.decodeIfPresent(Int.self, forKey: .revision)).flatMap { $0 } ?? 0

@@ -38,6 +38,14 @@ final class PageTests: XCTestCase {
     func testHabits() throws { try main(.habits, shows: ["Avg / day", "Notion"]) }
     /// Its answers used to be pushed out by a busy day of apps opening and closing, leaving it blank.
     func testActivityLog() throws { try main(.activity, shows: ["Show apps opening", "You quit Spotify", "You kept Notion"]) }
+    /// With a clean waiting to be undone, its bar sits above the log. The page once drew blank here, and in the
+    /// app the sidebar and header were pushed out of view: the bar's text was forced to its full height.
+    func testActivityLogWithACleanToUndo() throws {
+        model.lastAutoClean = AutoCleanUndo(date: now.addingTimeInterval(-240), title: "Freed 626.9 MB of memory and 11.32 GB of disk",
+                                            body: "Quit Headshot Generator (idle, marked deadweight); moved 22 old project build folders to the Trash.",
+                                            trashed: [], quit: [])
+        try main(.activity, shows: ["Automatic clean", "Undo", "Show apps opening", "You quit Spotify"])
+    }
     func testModel() throws { try main(.model, shows: ["Your answers", "40", "Right on answers", "Recent answers"]) }
 
     func testMenuBarPanel() throws { try page("menu-bar", MenuBarView(), shows: ["Spotify", "Slack", "Quit all 2", "Quit any app", "Preview quit"]) }

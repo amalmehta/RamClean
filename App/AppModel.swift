@@ -27,9 +27,9 @@ final class AppModel: ObservableObject {
     private var freedClears: Task<Void, Never>?
     @Published private(set) var modelStatus = ModelStatus()
     @Published private(set) var events: [HabitEvent] = []
-    @Published private(set) var awaitingForceQuit: Set<String> = []
+    @Published var awaitingForceQuit: Set<String> = []
     /// Apps asked to quit that haven't exited yet, so their Quit button can show progress.
-    @Published private(set) var quitting: Set<String> = []
+    @Published var quitting: Set<String> = []
     /// Protected apps you chose to quit, with the memory each was using, until they exit.
     private var quitByChoice: [String: UInt64] = [:]
     /// Apps whose memory has swelled since they started, by key: restarting frees the growth.
@@ -51,6 +51,15 @@ final class AppModel: ObservableObject {
     }
     private var undoURL: URL { dataDirectory.appendingPathComponent("undo.json") }
     var autoCleaning = false
+    /// The most memory each heavy app (a gigabyte or more) has been seen using, by key, so making
+    /// room knows one when it opens. Saved in UserDefaults; only grows by 10% steps, so rarely written.
+    var heavyPeakMB: [String: Double] = UserDefaults.standard.dictionary(forKey: AppModel.heavyPeakKey) as? [String: Double] ?? [:]
+    static let heavyPeakKey = "RamCleanHeavyApps"
+    /// Apps slowed down for burning CPU in the background (see `Ease`). Saved, so a crash can't
+    /// leave one slowed for good.
+    @Published var easeLedger = EaseLedger() {
+        didSet { if easeLedger != oldValue { Self.saveEased(easeLedger) } }
+    }
     /// Each automatically quit app's features at the moment it was quit, so reopening it soon
     /// after can teach the model "keep". In memory only: a RamClean restart forgets them.
     var autoQuitFeatures: [String: FeatureVector] = [:]
@@ -140,7 +149,14 @@ final class AppModel: ObservableObject {
     private var diskHistory: DiskHistory
     private var diskHistoryURL: URL { dataDirectory.appendingPathComponent("disk-history.json") }
     /// Apps being restarted: opened again as soon as they exit.
-    private var pendingRelaunch: Set<String> = []
+    var pendingRelaunch: Set<String> = []
+    /// Since when nobody has been at the Mac; nil while someone is.
+    var awaySince: Date?
+    /// When each app was last restarted while you were away, so it's once a day at most.
+    var awayRestarts: [String: Date] = UserDefaults.standard.dictionary(forKey: AppModel.awayRestartsKey) as? [String: Date] ?? [:]
+    var awayRestarting = false
+    /// Restarted since you left, for the one notice when you're back.
+    var awayRestartsDone: [(name: String, freed: UInt64)] = []
     private static let lastForecastKey = "RamCleanLastDiskForecastAlert"
     /// Reading every process, the system numbers and Core Audio takes 50–150 ms per check
     /// (nearly a second the first time), so it happens here rather than on the main thread.
@@ -244,6 +260,7 @@ final class AppModel: ObservableObject {
         started = true
         notifier.onAction = { [weak self] action, info in self?.handle(action, info: info) }
         notifier.setUp()
+        restoreLeftoverEase()
         resumeAllBuilds() // anything a crash left paused
         observeWorkspace()
         observePresence()
@@ -291,8 +308,9 @@ final class AppModel: ObservableObject {
                     let wasAway = self.away
                     change(self)
                     guard self.away != wasAway else { return }
+                    self.awaySince = self.away ? Date() : nil
                     self.scheduleTimer()
-                    if !self.away { self.tick() }
+                    if !self.away { self.announceAwayRestarts(); self.tick() }
                 }
             })
         }
@@ -401,6 +419,7 @@ final class AppModel: ObservableObject {
             let groups = AppGrouper.group(tree, apps: running)
             let now = Date()
             let audio = audioMonitor.pids(now: now)
+            let onCall = CallHold.app(recording: audioMonitor.micPids(), groups: groups) != nil
             // Which apps are mid-build, running an agent, playing sound or keeping the Mac awake:
             // worked out here, once per check, so judging on the main thread only looks it up.
             var found = activeWork.update(groups: groups, tree: tree, assertions: assertions.latest(now: now),
@@ -412,7 +431,7 @@ final class AppModel: ObservableObject {
                 guard self.checkGuard.finish(check) else { return } // given up on: this is old
                 self.builds = builds
                 self.tendPausedBuilds()
-                self.assess(snapshot, groups, audio: audio, busy: busy)
+                self.assess(snapshot, groups, audio: audio, busy: busy, onCall: onCall)
                 Self.clearFinishedObjects()
             }
         }
@@ -427,8 +446,12 @@ final class AppModel: ObservableObject {
         NSApp.postEvent(event, atStart: false)
     }
 
-    private func assess(_ snapshot: SystemSnapshot, _ groups: [AppGroup], audio: Set<Int32>, busy: [String: ActiveWorkReason]) {
+    private func assess(_ snapshot: SystemSnapshot, _ groups: [AppGroup], audio: Set<Int32>, busy: [String: ActiveWorkReason],
+                        onCall: Bool = false) {
         let now = Date()
+        // Always updated, so turning the setting on mid-call doesn't restart the two hours.
+        let held = callHold.update(micInUse: onCall, now: now)
+        holdingForCall = prefs.holdQuestionsOnCalls && held
         creditForeground(now: now)
         let averages = cpuHistory.record(groups, now: now)
         let assessor = Assessor(prefs: prefs, frontmostKey: frontmost?.key, selfBundleID: Bundle.main.bundleIdentifier,
@@ -445,6 +468,7 @@ final class AppModel: ObservableObject {
         // Only Dock apps: a quit is learned from only for those, and every other group (hundreds of
         // background processes) was copied in on each check and never taken out.
         for a in result where a.group.kind == .app { lastAssessed[a.group.habitKey] = a }
+        noteHeavyApps(result)
         // A "Quit?" already on screen is wrong once the app gets busy: take it back.
         let busyKeys = result.compactMap { a -> String? in
             guard case .protected(.busy) = a.verdict, lastNotified[a.group.habitKey] != nil else { return nil }
@@ -459,7 +483,7 @@ final class AppModel: ObservableObject {
         diskFullInDays = diskHistory.daysUntil(free: floor, now: now)
         measureFoldersIfDue(free: snapshot.diskFree, now: now)
         forgetGoneAppsIfDue(now: now)
-        if !notificationsPaused { checkDiskForecast(snapshot, now: now) }
+        if !notificationsPaused, !holdingForCall { checkDiskForecast(snapshot, now: now) }
         for (r, outcome) in kills.expire(now: now) { resolve(r, outcome, at: now) }
         learnSettledQuits(now: now)
         habitStore.saveIfDue(now: now)
@@ -469,17 +493,21 @@ final class AppModel: ObservableObject {
             DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + 2) { MemoryFootprint.returnFreePages() }
         }
 
+        checkEase(result, now: now)
         if pausedUntil.map({ $0 <= now }) ?? false { resumeNotifications() }
         guard !notificationsPaused else { return }
-        checkWeeklySummary(now: now)
+        if !holdingForCall { checkWeeklySummary(now: now) }
         let policy = SuggestionPolicy(prefs: prefs)
-        if !confirming, let pick = policy.pick(from: result, system: snapshot, lastNotified: lastNotified,
+        if !holdingForCall, !confirming, let pick = policy.pick(from: result, system: snapshot, lastNotified: lastNotified,
                                   lastAnyNotification: lastAnyNotification, history: { store.suggestionHistory(for: $0) },
-                                  ignoredInARow: SuggestionPolicy.ignoredInARow(habitStore.recentEvents), now: now) {
+                                  ignoredInARow: SuggestionPolicy.ignoredInARow(habitStore.recentEvents),
+                                  eased: easeLedger.keys, now: now) {
             confirmThenSuggest(pick)
         }
         checkThresholds(snapshot, result, now: now)
         checkAutoClean(snapshot, result, now: now)
+        checkAwayRestart(result, now: now)
+        checkStuck(result, now: now)
         updateLicence()
     }
 
@@ -522,6 +550,7 @@ final class AppModel: ObservableObject {
                 guard let self else { return }
                 self.creditForeground(now: Date())
                 self.frontmost = (Self.key(a), Self.name(a))
+                self.endEase(Self.key(a))
                 self.foreground.activated(Self.key(a), at: Date())
                 self.habitStore.markActive(key: Self.key(a), name: Self.name(a), at: Date())
             }
@@ -623,6 +652,7 @@ final class AppModel: ObservableObject {
         // Reopened soon after you quit it yourself: you wanted it, so that answer becomes "keep".
         // Within a couple of minutes it was only a restart, and nothing is learned.
         learnSettledQuits(now: now)
+        makeRoom(for: key, name: name, bundleID: a.bundleIdentifier, now: now)
         if let quitAt = recentManualQuits.reopened(key, at: now),
            model.relabelLatest(key: key, since: quitAt, to: .keep, source: ManualQuit.reopenedSource) {
             modelStatus = model.status
@@ -678,7 +708,7 @@ final class AppModel: ObservableObject {
             let busy = await isBusyNow(a.group.pids)
             confirming = false
             if busy { assertions.invalidate(); return } // the next check marks it busy
-            guard !notificationsPaused, !Self.runningApps(a.group.habitKey).isEmpty else { return }
+            guard !notificationsPaused, !holdingForCall, !Self.runningApps(a.group.habitKey).isEmpty else { return }
             suggest(a, now: Date())
         }
     }
@@ -798,7 +828,7 @@ final class AppModel: ObservableObject {
             case .cpu:
                 // Folders are read only now, for the few builds the alert names.
                 sendAlert(AlertRecommender.cpu(s, list, builds: BuildLoad.withDetails(builds),
-                                               buildLimit: Int(prefs.maxBuildsAtOnce)))
+                                               buildLimit: Int(prefs.maxBuildsAtOnce), eased: easeLedger.keys))
             case .disk:
                 switch DiskAlertSource.choose(scannedAt: diskReport?.scannedAt, scanning: diskScanStep != nil, now: now) {
                 case .current: sendAlert(AlertRecommender.disk(s, diskReport, growth: diskGrowth))
@@ -1030,6 +1060,7 @@ final class AppModel: ObservableObject {
         kills.markForced(key: key)
         apps.forEach { $0.forceTerminate() }
         awaitingForceQuit.remove(key)
+        stuckWatch.remove(key)
         if let name = apps.first.map(Self.name) {
             habitStore.log(.forceQuit, key: key, name: name, at: Date())
             refreshEvents()
@@ -1106,6 +1137,13 @@ final class AppModel: ObservableObject {
             return await group.allSatisfy { $0 }
         }
     }
+
+    /// Apps that have stopped responding by themselves (see `checkStuck`).
+    var stuckWatch = StuckWatch()
+    /// Questions wait while a Dock app is using the microphone (see `CallHold`).
+    var callHold = CallHold()
+    var holdingForCall = false
+    var stuckChecking = false
 
     private nonisolated static let axTimeout: Float = 0.25
 

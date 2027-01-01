@@ -227,6 +227,7 @@ struct AppRow: View {
                 HStack(spacing: 6) {
                     Text(g.name).lineLimit(1)
                     if let work = assessment.activeWork { BusyBadge(work: work) }
+                    if model.easeLedger.keys.contains(g.habitKey) { EasedBadge(name: g.name) }
                 }
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(subtitle)
             }

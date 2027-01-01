@@ -26,6 +26,12 @@ struct MenuBarView: View {
                 }
             }
             if let freed = model.freed { FreedNote(freed: freed) }
+            // What it did today without asking, so silent work isn't invisible.
+            if let did = QuietWork.today(model.events, now: Date()) {
+                Label(did, systemImage: "sparkles")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            }
             let swollen = apps.filter { model.grown[$0.group.habitKey] != nil && !model.quitting.contains($0.group.habitKey) }
                 .sorted { model.grown[$0.group.habitKey]!.freed > model.grown[$1.group.habitKey]!.freed }
             if !swollen.isEmpty {

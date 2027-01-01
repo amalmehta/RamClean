@@ -196,4 +196,103 @@ final class AutoCleanTests: XCTestCase {
         var picked = Preferences(); picked.autoCleanIdleMinutes = 120
         XCTAssertEqual(try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(picked)), picked)
     }
+
+    // MARK: Making room for a heavy app
+
+    private func system(used: Double, pressure: MemoryPressure = .normal) -> SystemSnapshot {
+        SystemSnapshot(totalMemory: 1000, usedMemory: UInt64(used * 10), pressure: pressure)
+    }
+
+    func testMakeRoomNeedsAHeavyAppFillingMemoryAndAutoCleanOn() {
+        var prefs = Preferences(); prefs.autoCleanEnabled = true
+        let policy = AutoCleanPolicy(prefs: prefs)
+        XCTAssertTrue(policy.isHeavy(bundleID: "com.apple.dt.Xcode", lastSeenMB: nil), "a work tool")
+        XCTAssertTrue(policy.isHeavy(bundleID: "com.figma.Desktop", lastSeenMB: 1500))
+        XCTAssertFalse(policy.isHeavy(bundleID: "com.apple.TextEdit", lastSeenMB: 300))
+        XCTAssertFalse(policy.isHeavy(bundleID: nil, lastSeenMB: nil))
+
+        let plan = policy.makeRoom(heavy: true, clock: AutoCleanClock(), system: system(used: 66), now: now)
+        XCTAssertEqual(plan, AutoCleanPlan(quitApps: true, clearBuildFolders: false, trigger: .makeRoom))
+        XCTAssertNil(policy.makeRoom(heavy: true, clock: AutoCleanClock(), system: system(used: 60), now: now), "plenty of memory left")
+        XCTAssertNotNil(policy.makeRoom(heavy: true, clock: AutoCleanClock(), system: system(used: 40, pressure: .warning), now: now))
+        XCTAssertNil(policy.makeRoom(heavy: false, clock: AutoCleanClock(), system: system(used: 90), now: now))
+        XCTAssertNil(AutoCleanPolicy(prefs: Preferences()).makeRoom(heavy: true, clock: AutoCleanClock(), system: system(used: 90), now: now),
+                     "automatic clean is off")
+    }
+
+    func testMakeRoomAtMostEveryTenMinutesOnItsOwnClock() {
+        var prefs = Preferences(); prefs.autoCleanEnabled = true
+        let policy = AutoCleanPolicy(prefs: prefs)
+        var clock = AutoCleanClock(lastScheduled: ago(1), lastApps: ago(0.2))
+        let plan = policy.makeRoom(heavy: true, clock: clock, system: system(used: 80), now: now)!
+        clock.ran(plan, at: now)
+        XCTAssertEqual(clock.lastMakeRoom, now)
+        XCTAssertEqual(clock.lastApps, ago(0.2), "the regular sweep keeps its own schedule")
+        XCTAssertNil(policy.makeRoom(heavy: true, clock: clock, system: system(used: 80), now: now.addingTimeInterval(599)))
+        XCTAssertNotNil(policy.makeRoom(heavy: true, clock: clock, system: system(used: 80), now: now.addingTimeInterval(600)))
+        // A clock saved before this existed still loads.
+        let old = try! JSONDecoder().decode(AutoCleanClock.self, from: Data("{}".utf8))
+        XCTAssertNil(old.lastMakeRoom)
+    }
+
+    func testMakeRoomTakesSmallerAppsButKeepsTheIdleWaitAndSkipsTheNewApp() {
+        var prefs = Preferences(); prefs.autoCleanEnabled = true
+        let policy = AutoCleanPolicy(prefs: prefs)
+        let list = [
+            assessment("Big", mb: 900, idle: 90),
+            assessment("Small", mb: 150, idle: 90),
+            assessment("Tiny", mb: 99, idle: 90),
+            assessment("Recent", mb: 900, idle: 59),
+            assessment("Kept", mb: 900, idle: 90, verdict: .keep),
+            assessment("Front", mb: 900, idle: 90, verdict: .protected(.frontmost)),
+            assessment("Xcode", mb: 900, idle: 90),
+        ]
+        XCTAssertEqual(policy.appsToQuit(list).map(\.group.name), ["Big", "Xcode"], "the regular sweep is unchanged")
+        XCTAssertEqual(policy.appsToQuit(list, minMB: AutoCleanPolicy.makeRoomMinMB, excluding: "Xcode").map(\.group.name), ["Big", "Small"])
+        // A size floor someone set below 100 MB still wins.
+        prefs.minAppMemoryMB = 50
+        XCTAssertEqual(AutoCleanPolicy(prefs: prefs).appsToQuit(list, minMB: 100, excluding: "Xcode").map(\.group.name), ["Big", "Small", "Tiny"])
+    }
+
+    func testMakeRoomNoticeNamesTheApp() {
+        let text = AutoCleanSummary.text(quit: [("Slack", 600 * 1_048_576)], trashed: [], trigger: .makeRoom, madeRoomFor: "Xcode")
+        XCTAssertEqual(text?.body, "Made room for Xcode. Quit Slack (idle, marked deadweight).")
+        let undo = AutoCleanUndo.after(nil, quit: [QuitApp(key: "slack", name: "Slack", bytes: 600 * 1_048_576)], trashed: [],
+                                       trigger: .makeRoom, madeRoomFor: "Xcode", at: now)
+        XCTAssertEqual(undo?.notice.body, "Made room for Xcode. Quit Slack (idle, marked deadweight).")
+        XCTAssertEqual(undo?.undo.apps, ["slack"])
+    }
+
+    // MARK: Fewer questions while it cleans by itself
+
+    func testNoQuitQuestionForAnAppTheSweepWillTake() {
+        var prefs = Preferences()
+        let tight = system(used: 90)
+        let big = assessment("Slack", mb: 900, idle: 30)
+        func pick(_ list: [Assessment], _ s: SystemSnapshot) -> String? {
+            SuggestionPolicy(prefs: prefs).pick(from: list, system: s, lastNotified: [:], lastAnyNotification: nil, now: now)?.group.name
+        }
+        XCTAssertEqual(pick([big], tight), "Slack", "automatic clean off: asked as before")
+        prefs.autoCleanEnabled = true
+        XCTAssertNil(pick([big], tight), "the sweep quits it at an hour idle, so no question")
+        XCTAssertEqual(pick([big], system(used: 90, pressure: .warning)), "Slack", "macOS says memory is short: ask now")
+        XCTAssertEqual(pick([big], system(used: 50, pressure: .critical)), "Slack")
+    }
+
+    func testStillAsksAboutWhatTheSweepNeverTakes() {
+        var prefs = Preferences(); prefs.autoCleanEnabled = true
+        let policy = SuggestionPolicy(prefs: prefs)
+        let calm = system(used: 50)
+        // A small app burning CPU: under the sweep's size floor, so nothing else would deal with it.
+        var smallHog = assessment("Widget", mb: 120, idle: 30); smallHog.cpuAverage = 90
+        XCTAssertEqual(policy.pick(from: [smallHog], system: calm, lastNotified: [:], lastAnyNotification: nil, now: now)?.group.name, "Widget")
+        XCTAssertFalse(policy.leftToAutoClean(smallHog, system: calm))
+        // A big one burning CPU is the sweep's to take.
+        var bigHog = assessment("Chrome", mb: 2000, idle: 30); bigHog.cpuAverage = 90
+        XCTAssertNil(policy.pick(from: [bigHog], system: calm, lastNotified: [:], lastAnyNotification: nil, now: now))
+        // A menu bar app (when those are included) is never swept, so it's still asked about.
+        let menu = assessment("Helper", mb: 900, idle: 30, kind: .menuBar)
+        XCTAssertFalse(policy.leftToAutoClean(menu, system: calm))
+        XCTAssertEqual(policy.pick(from: [menu], system: system(used: 90), lastNotified: [:], lastAnyNotification: nil, now: now)?.group.name, "Helper")
+    }
 }

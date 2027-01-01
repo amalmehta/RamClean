@@ -62,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             AlwaysOpen.shared.noteTerminating()
             AppModel.shared.resumeAllBuilds()
             AppModel.shared.saveHabits()
+            AppModel.shared.endAllEase()
         }
     }
 

@@ -6,27 +6,30 @@ import Foundation
 public enum AudioActivity {
     public static func pidsPlayingAudio() -> Set<Int32> { read().playing }
 
-    /// Every process Core Audio knows about, and which of them are playing.
-    static func read() -> (ids: [AudioObjectID], playing: Set<Int32>) {
+    /// Every process Core Audio knows about, which of them are playing, and which are taking
+    /// sound in (a call, a recording).
+    static func read() -> (ids: [AudioObjectID], playing: Set<Int32>, recording: Set<Int32>) {
         let system = AudioObjectID(kAudioObjectSystemObject)
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyProcessObjectList,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr, size > 0 else { return ([], []) }
+        guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr, size > 0 else { return ([], [], []) }
         var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &ids) == noErr else { return ([], []) }
+        guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &ids) == noErr else { return ([], [], []) }
 
-        var playing = Set<Int32>()
-        for id in ids {
+        func flag(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> Bool {
             var running: UInt32 = 0
             var runSize = UInt32(MemoryLayout<UInt32>.size)
-            var runAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioProcessPropertyIsRunningOutput,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain)
-            guard AudioObjectGetPropertyData(id, &runAddr, 0, nil, &runSize, &running) == noErr, running != 0 else { continue }
+            var runAddr = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                                                     mElement: kAudioObjectPropertyElementMain)
+            return AudioObjectGetPropertyData(id, &runAddr, 0, nil, &runSize, &running) == noErr && running != 0
+        }
+        var playing = Set<Int32>(), recording = Set<Int32>()
+        for id in ids {
+            let out = flag(id, kAudioProcessPropertyIsRunningOutput), input = flag(id, kAudioProcessPropertyIsRunningInput)
+            guard out || input else { continue }
 
             var pid: pid_t = 0
             var pidSize = UInt32(MemoryLayout<pid_t>.size)
@@ -34,9 +37,11 @@ public enum AudioActivity {
                 mSelector: kAudioProcessPropertyPID,
                 mScope: kAudioObjectPropertyScopeGlobal,
                 mElement: kAudioObjectPropertyElementMain)
-            if AudioObjectGetPropertyData(id, &pidAddr, 0, nil, &pidSize, &pid) == noErr { playing.insert(pid) }
+            guard AudioObjectGetPropertyData(id, &pidAddr, 0, nil, &pidSize, &pid) == noErr else { continue }
+            if out { playing.insert(pid) }
+            if input { recording.insert(pid) }
         }
-        return (ids, playing)
+        return (ids, playing, recording)
     }
 }
 
@@ -52,11 +57,13 @@ public final class AudioMonitor: @unchecked Sendable {
     private let notices = DispatchQueue(label: "com.amalmehta.RamClean.audio.notices", qos: .utility)
     private let reader = DispatchQueue(label: "com.amalmehta.RamClean.audio", qos: .utility)
     private let source: (() -> Set<Int32>)?
+    private let micSource: (() -> Set<Int32>)?
 
     private let lock = NSLock()
     // Guarded by `lock`.
     private var changed = true
     private var playing: Set<Int32> = []
+    private var recording: Set<Int32> = []
     private var readAt = Date.distantPast
     private var listening = false
     private var pending: DispatchGroup?
@@ -65,8 +72,20 @@ public final class AudioMonitor: @unchecked Sendable {
     // Used only on `reader`.
     private var watched: Set<AudioObjectID> = []
 
-    /// `source` stands in for Core Audio in tests.
-    public init(source: (() -> Set<Int32>)? = nil) { self.source = source }
+    /// `source` (what's playing) and `micSource` (what's taking sound in) stand in for Core Audio in tests.
+    public init(source: (() -> Set<Int32>)? = nil) {
+        self.source = source
+        self.micSource = nil
+    }
+
+    public init(source: @escaping () -> Set<Int32>, micSource: @escaping () -> Set<Int32>) {
+        self.source = source
+        self.micSource = micSource
+    }
+
+    /// Which processes were taking sound in (a microphone) at the last read. Never waits: call it
+    /// after `pids`, which does the reading.
+    public func micPids() -> Set<Int32> { lock.lock(); defer { lock.unlock() }; return recording }
 
     /// Full reads so far (for tests and benchmarks).
     public var reads: Int { lock.lock(); defer { lock.unlock() }; return readCount }
@@ -115,9 +134,9 @@ public final class AudioMonitor: @unchecked Sendable {
         changed = false // before reading: a change while reading means another read next time
         group.enter()
         reader.async { [self] in
-            let found = source?() ?? readAndWatch()
+            let found = source.map { (playing: $0(), recording: micSource?() ?? []) } ?? readAndWatch()
             lock.lock()
-            playing = found; readAt = now; readCount += 1
+            playing = found.playing; recording = found.recording; readAt = now; readCount += 1
             pending = nil; overdue = false
             lock.unlock()
             group.leave()
@@ -125,7 +144,7 @@ public final class AudioMonitor: @unchecked Sendable {
         return group
     }
 
-    private func readAndWatch() -> Set<Int32> {
+    private func readAndWatch() -> (playing: Set<Int32>, recording: Set<Int32>) {
         lock.lock(); let isListening = listening; lock.unlock()
         if !isListening {
             let system = AudioObjectID(kAudioObjectSystemObject)
@@ -133,15 +152,18 @@ public final class AudioMonitor: @unchecked Sendable {
             _ = watch(system, kAudioHardwarePropertyServiceRestarted)
             lock.lock(); listening = ok; lock.unlock()
         }
-        let (ids, found) = AudioActivity.read()
+        let (ids, playing, recording) = AudioActivity.read()
         let new = Set(ids).subtracting(watched)
         for id in new {
             _ = watch(id, kAudioProcessPropertyIsRunningOutput)
+            _ = watch(id, kAudioProcessPropertyIsRunningInput)
             _ = watch(id, kAudioProcessPropertyIsRunning)
         }
         watched = Set(ids)
         // One may have started between being read and being watched.
-        return new.isEmpty ? found : AudioActivity.read().playing
+        guard !new.isEmpty else { return (playing, recording) }
+        let again = AudioActivity.read()
+        return (again.playing, again.recording)
     }
 
     private func watch(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> Bool {

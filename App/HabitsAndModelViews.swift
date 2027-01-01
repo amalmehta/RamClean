@@ -88,16 +88,16 @@ struct ActivityView: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "sparkles").foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text("Automatic clean:").fontWeight(.medium)
-                    Text(clean.title)
-                    Text("·").foregroundStyle(.secondary)
-                    // Redrawn each minute, so "2 minutes ago" doesn't stay "now".
-                    TimelineView(.periodic(from: .now, by: 60)) { _ in
-                        Text(clean.date, format: .relative(presentation: .named)).foregroundStyle(.secondary)
-                    }
+                // One piece of text, so a long title wraps instead of squeezing its neighbours. Redrawn
+                // each minute, so "2 minutes ago" doesn't stay "now".
+                TimelineView(.periodic(from: clean.date, by: 60)) { _ in
+                    (Text("Automatic clean: ").fontWeight(.medium) + Text(clean.title)
+                        + Text(" · \(clean.date.formatted(.relative(presentation: .named)))").foregroundStyle(.secondary))
+                        .lineLimit(2)
                 }
-                Text(clean.body).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                // No fixedSize here: in this bar it made the whole window lay out taller than itself,
+                // pushing the sidebar and this page's header out of view (see PageTests).
+                Text(clean.body).font(.caption).foregroundStyle(.secondary).lineLimit(3)
             }
             Spacer()
             Button("Dismiss") { model.dismissAutoCleanUndo() }.controlSize(.small)
@@ -142,6 +142,7 @@ struct ActivityView: View {
         case .autoQuit: return "Cleaned up automatically: quit"
         case .autoReopened: return "You reopened"
         case .autoTrashed: return "Moved to Trash automatically:"
+        case .eased: return "Eased"
         }
     }
     private func symbol(_ k: HabitEventKind) -> String {
@@ -166,6 +167,7 @@ struct ActivityView: View {
         case .autoQuit: return "wand.and.sparkles"
         case .autoReopened: return "arrow.uturn.backward"
         case .autoTrashed: return "wand.and.sparkles"
+        case .eased: return "tortoise.fill"
         }
     }
     private func color(_ k: HabitEventKind) -> Color {

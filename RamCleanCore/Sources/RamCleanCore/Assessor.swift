@@ -117,19 +117,30 @@ public struct SuggestionPolicy {
         return n
     }
 
+    /// True when the automatic clean will quit this app by itself once it has been idle long
+    /// enough: it's on, and the app is a Dock app big enough for the sweep (a deadweight verdict
+    /// is assumed). Asking "Quit?" about it first only interrupts, so it isn't asked about unless
+    /// macOS says memory is short right now, when a sooner answer is worth it. It still shows,
+    /// with its Quit button, in the menu bar panel and the window.
+    public func leftToAutoClean(_ a: Assessment, system: SystemSnapshot) -> Bool {
+        prefs.autoCleanEnabled && system.pressure == .normal
+            && a.group.kind == .app && a.group.memoryMB >= prefs.minAppMemoryMB
+    }
+
     public func pick(from assessments: [Assessment], system: SystemSnapshot, lastNotified: [String: Date],
                      lastAnyNotification: Date?, history: (String) -> SuggestionHistory? = { _ in nil },
-                     ignoredInARow: Int = 0, now: Date) -> Assessment? {
+                     ignoredInARow: Int = 0, eased: Set<String> = [], now: Date) -> Assessment? {
         guard prefs.notificationsEnabled else { return nil }
         if let last = lastAnyNotification,
            now.timeIntervalSince(last) < gap(ignoredInARow: ignoredInARow, pressure: system.pressure) { return nil }
         let tight = memoryIsTight(system)
         let candidates = assessments.filter { a in
-            guard a.isSuggestable else { return false }
+            guard a.isSuggestable, !leftToAutoClean(a, system: system) else { return false }
             if let last = lastNotified[a.group.habitKey], now.timeIntervalSince(last) < prefs.cooldownHours * 3600 { return false }
             if let h = history(a.group.habitKey), now.timeIntervalSince(h.last) < cooldown(ignored: h.ignored) { return false }
             let bigEnough = tight && a.group.memoryMB >= prefs.minAppMemoryMB
-            let cpuHog = a.cpuAverage >= prefs.cpuHogPercent
+            // An eased app's CPU is already out of your way, so it's no reason to ask.
+            let cpuHog = a.cpuAverage >= prefs.cpuHogPercent && !eased.contains(a.group.habitKey)
             return bigEnough || cpuHog
         }
         return candidates.max { $0.group.memoryMB * $0.score < $1.group.memoryMB * $1.score }

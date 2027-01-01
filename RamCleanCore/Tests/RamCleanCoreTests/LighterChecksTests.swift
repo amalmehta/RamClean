@@ -201,4 +201,25 @@ final class LighterChecksTests: XCTestCase {
         XCTAssertEqual(model.examples.count, 1000)
         XCTAssertEqual(DeadweightModel(directory: dir).examples, model.examples, "the file was trimmed too")
     }
+
+    func testLatestAssertionsNeverWaitForASlowPowerManager() {
+        let release = DispatchSemaphore(value: 0), started = DispatchSemaphore(value: 0)
+        let one = [PowerAssertion(ownerPID: 77, ownerName: "Zoom", type: "PreventUserIdleSystemSleep", name: "call")]
+        let cache = AssertionCache(interval: 60) { started.signal(); release.wait(); return one }
+        let t0 = Date(), begin = Date()
+        XCTAssertTrue(cache.latest(now: t0).isEmpty, "nothing yet, and no waiting")
+        XCTAssertTrue(cache.latest(now: t0).isEmpty)
+        XCTAssertLessThan(Date().timeIntervalSince(begin), 0.5)
+        XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(started.wait(timeout: .now() + 0.2), .timedOut, "asked once, not once per check")
+        release.signal()
+        var got: [PowerAssertion] = []
+        for _ in 0..<500 where got.isEmpty { got = cache.latest(now: t0.addingTimeInterval(15)); if got.isEmpty { usleep(10_000) } }
+        XCTAssertEqual(got.count, one.count)
+        XCTAssertFalse(one.isEmpty)
+        // Due again a minute later: the old list is handed over while the new one is fetched.
+        XCTAssertEqual(cache.latest(now: t0.addingTimeInterval(90)).count, one.count)
+        XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+        release.signal()
+    }
 }

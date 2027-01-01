@@ -71,6 +71,8 @@ flowchart TD
 | Kill ledger | `RamCleanCore/Sources/RamCleanCore/KillLedger.swift` | Follows each quit for 30 minutes and turns what happened into a label. |
 | Quit reason | `RamCleanCore/Sources/RamCleanCore/QuitReason.swift` | Writes the one-line "why" on each suggestion, at most 80 characters. |
 | Threshold alerts | `RamCleanCore/Sources/RamCleanCore/Alerts.swift` | Decides when memory, CPU or disk crossed its line, and writes the alert and its fix. |
+| Too many builds at once | `RamCleanCore/Sources/RamCleanCore/BuildLoad.swift` | Counts the builds running together, so a CPU alert caused by them names the projects building instead of apps to quit. |
+| Pausing builds | `RamCleanCore/Sources/RamCleanCore/BuildPause.swift` | The alert's one-tap fix: stops the newest builds over the limit and starts them again as the others finish, on request, or when RamClean quits or reopens. |
 | Forecasts | `RamCleanCore/Sources/RamCleanCore/Forecast.swift` | Predicts when the disk will fill, and spots apps whose memory has swollen. |
 | Disk scanner | `RamCleanCore/Sources/RamCleanCore/DiskScanner.swift` | Finds caches, old build folders, unused apps, old downloads, large files and the Trash. |
 | Notifier | `App/Notifier.swift` | Sends notifications with action buttons and routes taps back to the app model. |

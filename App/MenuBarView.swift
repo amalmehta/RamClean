@@ -68,6 +68,11 @@ struct MenuBarView: View {
                 QuitAnyAppMenu()
             }
             Divider()
+            if !model.pausedBuilds.isEmpty {
+                Button("Resume \(model.pausedBuilds.count) paused build\(model.pausedBuilds.count == 1 ? "" : "s")") { model.resumeAllBuilds() }
+                    .buttonStyle(.borderless)
+                    .help("RamClean paused these because too many builds were running together. It starts them again one at a time as the others finish; this starts them all now.")
+            }
             if let until = model.pausedUntil, model.notificationsPaused {
                 Button("Resume notifications (paused until \(until.formatted(date: .omitted, time: .shortened)))") { model.resumeNotifications() }
                     .buttonStyle(.borderless)

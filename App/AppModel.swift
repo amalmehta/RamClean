@@ -1067,15 +1067,66 @@ final class RunningAppList {
 }
 
 /// What the menu bar item shows. Changes only when that does.
+///
+/// SwiftUI builds the item and draws its icon. The percentage is written straight onto the item's
+/// button: having SwiftUI redraw its label for each new number cost 7–9 ms on the main thread, and
+/// setting the button's title costs about 4.5 (2026-12-31). SwiftUI clears that title whenever it
+/// redraws the label (the icon changing, say), so the title is watched and put back. If the button
+/// can't be found, SwiftUI draws the number as it always did.
 @MainActor
 final class MenuBarStatus: ObservableObject {
-    @Published private(set) var percent = 0
+    /// Not published: when the button shows it, SwiftUI has nothing to redraw.
+    private(set) var percent = 0
     @Published private(set) var tight = false
+    /// True while the number is written on the button, so the label leaves it out.
+    @Published private(set) var writesNumber = false
+
+    private weak var button: NSStatusBarButton?
+    private var watch: NSKeyValueObservation?
+
+    var text: String { "\(percent)%" }
 
     func update(_ s: SystemSnapshot) {
         let p = Int(s.memoryUsedFraction * 100), t = s.pressure != .normal
-        if p != percent { percent = p }
+        if button == nil { adopt() }
+        if p != percent {
+            if !writesNumber { objectWillChange.send() }
+            percent = p
+        }
         if t != tight { tight = t }
+        write()
+    }
+
+    /// Finds the button SwiftUI made for the menu bar item and takes over its text.
+    func adopt() {
+        guard button == nil else { return }
+        func find(_ view: NSView?) -> NSStatusBarButton? {
+            guard let view else { return nil }
+            if let found = view as? NSStatusBarButton { return found }
+            for sub in view.subviews { if let found = find(sub) { return found } }
+            return nil
+        }
+        let found = NSApp.windows.lazy.filter { $0.className.contains("StatusBar") }.compactMap { find($0.contentView) }.first
+        guard let found else {
+            watch = nil
+            if writesNumber { writesNumber = false }   // the button went away: SwiftUI draws the number again
+            return
+        }
+        button = found
+        found.imagePosition = .imageLeading
+        found.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        watch = found.observe(\.title) { [weak self] _, _ in
+            // SwiftUI just redrew its label and cleared the number. Put it back once it's finished.
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.write() } }
+        }
+        writesNumber = true
+        write()
+    }
+
+    private func write() {
+        guard let button else { return }
+        let wanted = text
+        if button.title != wanted { button.title = wanted }
     }
 }
 

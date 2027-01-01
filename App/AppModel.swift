@@ -23,7 +23,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var events: [HabitEvent] = []
     @Published private(set) var awaitingForceQuit: Set<String> = []
     /// Apps asked to quit that haven't exited yet, so their Quit button can show progress.
-    @Published private(set) var quitting: Set<String> = []
+    @Published var quitting: Set<String> = []
     /// Apps whose memory has swelled since they started, by key: restarting frees the growth.
     private(set) var grown: [String: MemoryGrowth.Growth] = [:] { willSet { if newValue != grown { uiWillChange() } } }
     /// Days until the disk reaches its alert line at the current rate, when it's shrinking.
@@ -125,7 +125,14 @@ final class AppModel: ObservableObject {
     private var diskHistory: DiskHistory
     private var diskHistoryURL: URL { dataDirectory.appendingPathComponent("disk-history.json") }
     /// Apps being restarted: opened again as soon as they exit.
-    private var pendingRelaunch: Set<String> = []
+    var pendingRelaunch: Set<String> = []
+    /// Since when nobody has been at the Mac; nil while someone is.
+    var awaySince: Date?
+    /// When each app was last restarted while you were away, so it's once a day at most.
+    var awayRestarts: [String: Date] = UserDefaults.standard.dictionary(forKey: AppModel.awayRestartsKey) as? [String: Date] ?? [:]
+    var awayRestarting = false
+    /// Restarted since you left, for the one notice when you're back.
+    var awayRestartsDone: [(name: String, freed: UInt64)] = []
     private static let lastForecastKey = "RamCleanLastDiskForecastAlert"
     /// Reading every process, the system numbers and Core Audio takes 50–150 ms per check
     /// (nearly a second the first time), so it happens here rather than on the main thread.
@@ -255,8 +262,9 @@ final class AppModel: ObservableObject {
                     let wasAway = self.away
                     change(self)
                     guard self.away != wasAway else { return }
+                    self.awaySince = self.away ? Date() : nil
                     self.scheduleTimer()
-                    if !self.away { self.tick() }
+                    if !self.away { self.announceAwayRestarts(); self.tick() }
                 }
             })
         }
@@ -429,6 +437,7 @@ final class AppModel: ObservableObject {
         }
         checkThresholds(snapshot, result, now: now)
         checkAutoClean(snapshot, result, now: now)
+        checkAwayRestart(result, now: now)
         updateLicence()
     }
 

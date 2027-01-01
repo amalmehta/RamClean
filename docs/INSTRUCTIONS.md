@@ -55,7 +55,7 @@ To time a real disk scan of your home folder, step by step:
 cd RamCleanCore && RAMCLEAN_BENCH=1 swift test --filter ScanBenchmark
 ```
 
-The 248 tests (4 opt-in benchmarks are skipped) cover easing (which apps are slowed, that they stay eased while slowed, and when they're restored), automatic cleaning (when it runs, making room when a heavy app opens, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, Create ML training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
+The 253 tests (4 opt-in benchmarks are skipped) cover easing (which apps are slowed, that they stay eased while slowed, and when they're restored), automatic cleaning (when it runs, making room when a heavy app opens, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, Create ML training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
 
 ## Using it
 
@@ -132,6 +132,14 @@ Good to know: without Accessibility access RamClean can't see unsaved changes; t
 
 Nothing is quit, so there's no notification and nothing to undo. The app shows an **Eased** tag in the Overview and a line in the Activity Log. While the Mac is overloaded (the 1-minute load average is at least twice the number of cores) RamClean eases nothing and gives eased apps their speed back, because at background priority they would then get almost no time at all; easing returns once the load is under 1.5 per core. Good to know: short of that, an eased app does its background work slowly. If an app should always run at full speed in the background (a render, a virtual machine), add it to the always-keep list. Apps that are building, playing audio, keeping the Mac awake, running a command in a terminal, or busy work tools are never eased.
 
+**Restart swollen apps while I'm away (off until you turn it on).** Settings → General. RamClean already spots apps whose memory has grown by 1 GB or more and at least doubled since they started, and offers **Restart**. With this on it does that itself once the screen has been locked or asleep for 10 minutes: the app is asked to quit and opened again when it has exited, so you come back to the same app using less. Only apps with a Keep verdict qualify; never the app left in front, one used in the last 20 minutes, a busy one, one with unsaved changes, or one on your always-keep list, and each app at most once a day. When you're back, one notification says what was restarted and how much it freed.
+
+It only runs when the restart costs you nothing:
+- macOS must reopen an app's windows: turn **off** "Close windows when quitting an application" in System Settings → Desktop & Dock. While that's on, Settings says "Not running yet".
+- RamClean needs Accessibility access, to see unsaved changes.
+
+Good to know: browsers and some other apps decide for themselves what to reopen (Chrome's "Continue where you left off", Safari's "Safari opens with"), so check those, or add the app to always keep. An app that doesn't exit within a minute (it's showing a prompt) is left open.
+
 **Overview window.** Shows memory, CPU and disk use, and every Dock app with its memory, its CPU (averaged over the last few checks) and RamClean's verdict:
 
 - **Deadweight NN%** (orange). RamClean thinks you could quit it.
@@ -154,7 +162,7 @@ Menu bar apps, command-line tools and background processes are listed in a colla
 **Model.** Shows the model's training state, how many answers it has (and how many came from quitting apps yourself), how much of the score it controls, and your recent answers. Buttons: **Retrain now** and **Reset model…**.
 
 **Settings (⌘,)**
-- **General:** always open, notifications on/off, test notification, **Clean up automatically**, **Ease apps that are busy in the background**, how long an app must sit idle, how often build folders are cleared, check interval, Force Quit delay.
+- **General:** always open, notifications on/off, test notification, **Clean up automatically**, **Ease apps that are busy in the background**, **Restart swollen apps while I'm away**, how long an app must sit idle, how often build folders are cleared, check interval, Force Quit delay.
 - **Thresholds:** when to suggest apps (memory trigger, minimum app size, CPU hog level, deadweight score, cooldowns), threshold alerts (memory, CPU and how long, how many builds at once, disk, reminder interval), and what counts as unused (not opened for N days) versus active work (touched within N days).
 - **Protection:** recent-use window, busy work tools and their CPU level, menu bar utilities, always-keep list, and the editable list of work tools (bundle IDs; `com.jetbrains.*` matches a prefix).
 - **Data:** where data lives, Show in Finder, clear habit history, reset preferences.

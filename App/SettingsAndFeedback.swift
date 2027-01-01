@@ -65,6 +65,15 @@ private struct GeneralSettings: View {
             Toggle("Ease apps that are busy in the background", isOn: $model.prefs.easeEnabled)
             Text("An app you haven't used for \(Format.duration(minutes: model.prefs.recentUseMinutes)) that averages \(Int(model.prefs.cpuHogPercent))% CPU or more is moved behind everything else instead of being asked about: it keeps its windows as they are and gets full speed back the moment you switch to it. While the Mac is overloaded (twice as much wanting to run as it has cores) nothing is eased and eased apps get their speed back, since they would otherwise get almost no time at all; short of that, an eased app's background work (a sync, a download) can still be slow. Apps that are building, playing audio, keeping the Mac awake or on your always-keep list are left alone. Nothing is quit, so there's no notification; the Activity Log says what was eased.")
                 .font(.caption).foregroundStyle(.secondary)
+            Toggle("Restart swollen apps while I'm away", isOn: $model.prefs.restartSwollenWhileAway)
+            Text("When the screen has been locked or asleep for 10 minutes, an app you keep whose memory has grown by 1 GB or more (and at least doubled) is quit and opened again, so you come back to the same app, lighter. Never an app with unsaved changes, one that's busy, the one left in front, or one on your always-keep list; each app at most once a day. A notification says what was restarted when you're back.")
+                .font(.caption).foregroundStyle(.secondary)
+            if model.prefs.restartSwollenWhileAway && (!AppModel.macKeepsWindows || !trusted) {
+                Text(!AppModel.macKeepsWindows
+                     ? "Not running yet: macOS is set to close an app's windows when it quits, so a restarted app would come back empty. Turn off \"Close windows when quitting an application\" in System Settings → Desktop & Dock. Browsers also need their own \"reopen tabs\" setting."
+                     : "Not running yet: it needs Accessibility access (below) to see unsaved changes.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
             Picker("Check every", selection: $model.prefs.checkInterval) {
                 ForEach([5.0, 10, 15, 30, 60, 120], id: \.self) { Text("\(Int($0)) seconds").tag($0) }
             }

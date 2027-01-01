@@ -155,6 +155,11 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// Something RamClean tried on your behalf didn't work.
+    /// Apps restarted while you were away, said once you're back.
+    func restartedWhileAway(_ text: (title: String, body: String)) {
+        send(id: "away-restart", title: text.title, body: text.body, category: Self.infoCategory, key: "away-restart", art: .quitDone)
+    }
+
     func problem(_ title: String, _ detail: String) {
         send(id: "problem-\(UUID().uuidString)", title: title, body: detail, category: Self.infoCategory, key: "problem", art: .problem)
     }

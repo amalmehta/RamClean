@@ -43,6 +43,7 @@ RamClean/
 │   │   ├── ProcessSampler.swift  Per-process memory, CPU and terminal info (libproc); paths reused between checks
 │   │   ├── SystemSampler.swift   Memory, pressure, swap, CPU, disk (the costly free-space figure every 5 min)
 │   │   ├── CheckSchedule.swift   How often to check (relaxed while calm or away), timer tolerance, memory relief, when to retrain
+│   │   ├── CheckGuard.swift      One check at a time; a check that never comes back is given up on
 │   │   ├── ActiveWork.swift      Busy check: builds, Claude Code, audio, sleep assertions
 │   │   ├── BuildLoad.swift       Counts builds running together and names their projects, for the "too many builds at once" alert
 │   │   ├── BuildPause.swift      Pauses the builds over the limit, resumes them as room opens, and saves the list so none stays stopped
@@ -96,6 +97,7 @@ RamClean/
 │       ├── KeepAliveTests.swift  Reopen rules, one-copy lock, full disk (a real 1 MB volume), damaged files
 │       ├── FasterChecksTests.swift   The cheaper check gives the same answers: sampler, grouping, CPU averages, features
 │       ├── RunningAppCacheTests.swift   When the kept app list is followed and when it's read again
+│       ├── CheckGuardTests.swift When a stuck check is given up on, and that its late answer is dropped
 │       ├── SampleBenchmark.swift Opt-in timing of a live check (RAMCLEAN_BENCH=1)
 │       ├── CheckBenchmark.swift  Opt-in CPU time of each stage of a check (RAMCLEAN_BENCH=1)
 │       └── ScanBenchmark.swift   Opt-in timing and memory left by a real disk scan (RAMCLEAN_BENCH=1)

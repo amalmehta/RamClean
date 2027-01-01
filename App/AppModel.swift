@@ -116,11 +116,11 @@ final class AppModel: ObservableObject {
     /// The last home-folder walk (used when Spotlight isn't indexing it) and simulator list, via scan-memory.json.
     let scanMemory: ScanMemory
 
-    private let processSampler = ProcessSampler()
+    private var processSampler = ProcessSampler()
     private let runningApps = RunningAppList()
-    private let systemSampler = SystemSampler()
+    private var systemSampler = SystemSampler()
     /// Lives on `samplingQueue` with the samplers.
-    private let activeWork = ActiveWorkTracker()
+    private var activeWork = ActiveWorkTracker()
     /// The builds working in the last check, for the "too many builds at once" alert.
     private var builds: [BuildJob] = []
     /// Builds RamClean has paused and owes a restart; saved so a crash can't leave them stopped.
@@ -141,10 +141,13 @@ final class AppModel: ObservableObject {
     /// Utility, not background: on a Mac with every core busy, macOS gives background work almost
     /// no time, so a check took minutes and no alert went out exactly when one was due
     /// (2026-12-31, under 7 builds). A check is short, so the higher priority costs little.
-    private let samplingQueue = DispatchQueue(label: "com.amalmehta.RamClean.sampling", qos: .utility)
-    private var sampling = false
+    private var samplingQueue = AppModel.makeSamplingQueue()
+    private static func makeSamplingQueue() -> DispatchQueue { DispatchQueue(label: "com.amalmehta.RamClean.sampling", qos: .utility) }
+    /// One check at a time, and a check that never comes back is given up on (`CheckGuard`).
+    private var checkGuard = CheckGuard()
     /// Read on `samplingQueue`: audio changes are pushed to us, sleep assertions read once a minute.
-    private let audio = AudioMonitor(), assertions = AssertionCache()
+    private let audio = AudioMonitor()
+    private var assertions = AssertionCache()
     /// Checking one last time that an app isn't busy before suggesting it.
     private var confirming = false
     /// Held for as long as RamClean runs.
@@ -360,10 +363,21 @@ final class AppModel: ObservableObject {
     // MARK: - Sampling
 
     /// Samples on `samplingQueue`, then judges the results on the main thread. A check that
-    /// arrives while one is still sampling is skipped.
+    /// arrives while one is still sampling is skipped, unless that one has been gone so long it
+    /// must be stuck: then it's left behind and this one reads with everything new, since the
+    /// stuck one may be holding any of the old readers or their queue.
     func tick() {
-        guard !sampling else { return }
-        sampling = true
+        let check: Int
+        switch checkGuard.start(uptime: ProcessInfo.processInfo.systemUptime) {
+        case .wait: return
+        case .go(let id): check = id
+        case .replace(let id):
+            check = id
+            Self.checkLog.error("A check didn't come back; starting again without it (\(self.checkGuard.givenUp, privacy: .public) so far, next wait \(Int(self.checkGuard.wait), privacy: .public) s)")
+            samplingQueue = Self.makeSamplingQueue()
+            systemSampler = SystemSampler(); processSampler = ProcessSampler()
+            activeWork = ActiveWorkTracker(); assertions = AssertionCache()
+        }
         let running = runningApps.list()
         if backgroundApps.note(running.filter { !$0.isRegular }.compactMap(\.bundleID), at: Date()) {
             backgroundApps.save(to: dataDirectory.appendingPathComponent("background-apps.json"))
@@ -385,6 +399,7 @@ final class AppModel: ObservableObject {
             let busy = found
             let builds = BuildLoad.builds(in: tree)
             Task { @MainActor in
+                guard self.checkGuard.finish(check) else { return } // given up on: this is old
                 self.builds = builds
                 self.tendPausedBuilds()
                 self.assess(snapshot, groups, audio: audio, busy: busy)
@@ -403,7 +418,6 @@ final class AppModel: ObservableObject {
     }
 
     private func assess(_ snapshot: SystemSnapshot, _ groups: [AppGroup], audio: Set<Int32>, busy: [String: ActiveWorkReason]) {
-        sampling = false
         let now = Date()
         creditForeground(now: now)
         let averages = cpuHistory.record(groups, now: now)
@@ -675,6 +689,7 @@ final class AppModel: ObservableObject {
     }
 
     private static let log = Logger(subsystem: "com.amalmehta.RamClean", category: "notifications")
+    private static let checkLog = Logger(subsystem: "com.amalmehta.RamClean", category: "checks")
 
     func handle(_ action: Notifier.Action, info: [AnyHashable: Any]) {
         // Kept by macOS for a few days (`log show`): almost no suggestion is answered from its own

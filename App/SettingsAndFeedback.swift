@@ -137,6 +137,11 @@ private struct ThresholdSettings: View {
                 LabeledContent("…for at least") {
                     Stepper("\(Int(model.prefs.cpuAlertMinutes)) min", value: $model.prefs.cpuAlertMinutes, in: 1...15)
                 }
+                LabeledContent("Builds at once, at most") {
+                    Stepper("\(Int(model.prefs.maxBuildsAtOnce))", value: $model.prefs.maxBuildsAtOnce, in: 1...16)
+                }
+                Text("With more builds than this running together, the CPU alert names the projects that are building instead of apps to quit.")
+                    .font(.caption).foregroundStyle(.secondary)
                 slider("Disk used at least", $model.prefs.diskAlertUsedPercent, 80...100, 1, "%")
                 Picker("While still over, remind every", selection: $model.prefs.alertRepeatMinutes) {
                     ForEach([15.0, 30, 60, 120, 240], id: \.self) { Text($0 < 60 ? "\(Int($0)) min" : "\(Int($0 / 60)) h").tag($0) }

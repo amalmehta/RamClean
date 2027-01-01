@@ -64,9 +64,47 @@ public struct DiskFreeTracker: Sendable {
     }
 }
 
+/// Asks a slow question on its own queue, so the caller never waits for the answer.
+///
+/// `take()` hands over an answer that has arrived since it was last asked, once, and otherwise
+/// returns nil at once, starting the question if it isn't already being asked. A question that
+/// never comes back costs one waiting thread and is never asked twice at the same time.
+///
+/// Why: the free-space figure Finder shows comes from macOS's `deleted` service. On a Mac
+/// working flat out it can take minutes to answer, and while a check waited for it RamClean
+/// checked nothing at all, just when it was needed (2026-12-31: no checks for over four minutes).
+public final class BackgroundRead<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var asking = false
+    private var arrived: Value?
+    private let queue: DispatchQueue
+    private let read: @Sendable () -> Value?
+
+    public init(queue: DispatchQueue = .global(qos: .utility), read: @escaping @Sendable () -> Value?) {
+        self.queue = queue; self.read = read
+    }
+
+    public func take() -> Value? {
+        lock.lock(); defer { lock.unlock() }
+        if let value = arrived { arrived = nil; return value }
+        guard !asking else { return nil }
+        asking = true
+        queue.async { [self] in
+            let value = read()
+            lock.lock(); arrived = value; asking = false; lock.unlock()
+        }
+        return nil
+    }
+}
+
 public final class SystemSampler {
     private var lastTicks: [UInt32]?
     private var diskFree = DiskFreeTracker()
+    /// Free space counting what macOS can purge: slow to ask for, so never waited on.
+    private let importantSpace = BackgroundRead<Int64> {
+        try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage
+    }
 
     public init() {}
 
@@ -104,9 +142,9 @@ public final class SystemSampler {
         if statfs("/", &fs) == 0 {
             diskTotal = Int64(fs.f_blocks) * Int64(fs.f_bsize)
             let plain = Int64(fs.f_bavail) * Int64(fs.f_bsize)
+            // Until the slow figure arrives this is plain free space, a little under Finder's.
             diskFree = self.diskFree.free(plain: plain, now: Double(DispatchTime.now().uptimeNanoseconds) / 1e9) {
-                try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-                    .volumeAvailableCapacityForImportantUsage
+                importantSpace.take()
             }
         }
 

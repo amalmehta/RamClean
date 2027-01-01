@@ -114,6 +114,12 @@ final class AppModel: ObservableObject {
     private let systemSampler = SystemSampler()
     /// Lives on `samplingQueue` with the samplers.
     private let activeWork = ActiveWorkTracker()
+    /// The builds working in the last check, for the "too many builds at once" alert.
+    private var builds: [BuildJob] = []
+    /// Builds RamClean has paused and owes a restart; saved so a crash can't leave them stopped.
+    @Published private(set) var pausedBuilds: [PausedBuild] = []
+    private let buildPauser = BuildPauser()
+    private var pausedBuildsURL: URL { dataDirectory.appendingPathComponent("paused-builds.json") }
     private var cpuHistory = CPUHistory()
     private var memoryGrowth = MemoryGrowth()
     private var diskHistory: DiskHistory
@@ -123,10 +129,12 @@ final class AppModel: ObservableObject {
     private static let lastForecastKey = "RamCleanLastDiskForecastAlert"
     /// Reading every process, the system numbers and Core Audio takes 50–150 ms per check
     /// (nearly a second the first time), so it happens here rather than on the main thread.
-    /// Background priority: it's work you never wait on, so macOS may run it on efficiency
-    /// cores (Apple silicon) and behind anything you're doing. A check that's still running
-    /// when the next is due is skipped, so a busy Mac only makes checks later, never pile up.
-    private let samplingQueue = DispatchQueue(label: "com.amalmehta.RamClean.sampling", qos: .background)
+    /// A check that's still running when the next is due is skipped, so a busy Mac only makes
+    /// checks later, never pile up.
+    /// Utility, not background: on a Mac with every core busy, macOS gives background work almost
+    /// no time, so a check took minutes and no alert went out exactly when one was due
+    /// (2026-12-31, under 7 builds). A check is short, so the higher priority costs little.
+    private let samplingQueue = DispatchQueue(label: "com.amalmehta.RamClean.sampling", qos: .utility)
     private var sampling = false
     /// Read on `samplingQueue`: audio changes are pushed to us, sleep assertions read once a minute.
     private let audio = AudioMonitor(), assertions = AssertionCache()
@@ -200,6 +208,7 @@ final class AppModel: ObservableObject {
         notifier.onAction = { [weak self] action, info in self?.handle(action, info: info) }
         notifier.setUp()
         restoreLeftoverEase()
+        resumeAllBuilds() // anything a crash left paused
         observeWorkspace()
         observePresence()
         watchVisibility()
@@ -336,6 +345,7 @@ final class AppModel: ObservableObject {
                            bundlePath: $0.bundleURL?.path, isRegular: $0.activationPolicy == .regular)
         }
         let systemSampler = systemSampler, processSampler = processSampler, activeWork = activeWork, audioMonitor = audio, assertions = assertions
+        let pausedPIDs = Set(pausedBuilds.map(\.pid))
         samplingQueue.async {
             let snapshot = systemSampler.sample()
             let tree = ProcessTree(processSampler.sample())
@@ -344,9 +354,14 @@ final class AppModel: ObservableObject {
             let audio = audioMonitor.pids(now: now)
             // Which apps are mid-build, running an agent, playing sound or keeping the Mac awake:
             // worked out here, once per check, so judging on the main thread only looks it up.
-            let busy = activeWork.update(groups: groups, tree: tree, assertions: assertions.read(now: now),
-                                         audioPIDs: audio, now: now)
+            var found = activeWork.update(groups: groups, tree: tree, assertions: assertions.latest(now: now),
+                                          audioPIDs: audio, now: now)
+            BuildPause.markBusy(&found, groups: groups, tree: tree, paused: pausedPIDs)
+            let busy = found
+            let builds = BuildLoad.builds(in: tree)
             Task { @MainActor in
+                self.builds = builds
+                self.tendPausedBuilds()
                 self.assess(snapshot, groups, audio: audio, busy: busy)
                 Self.clearFinishedObjects()
             }
@@ -622,6 +637,7 @@ final class AppModel: ObservableObject {
         case .forceQuit: forceQuit(key: key)
         case .relaunch: relaunch(key: key)
         case .alertFix: applyAlertFix(info)
+        case .buildsResume: resumeAllBuilds()
         case .autoCleanUndo:
             let hadClean = lastAutoClean != nil
             if let problem = undoAutoClean() { notifier.problem(hadClean ? "Couldn't put everything back" : "Nothing to undo", problem) }
@@ -671,7 +687,10 @@ final class AppModel: ObservableObject {
         for r in thresholds.update(s, now: now) {
             switch r {
             case .memory: sendAlert(AlertRecommender.memory(s, list, grown: grown))
-            case .cpu: sendAlert(AlertRecommender.cpu(s, list))
+            case .cpu:
+                // Folders are read only now, for the few builds the alert names.
+                sendAlert(AlertRecommender.cpu(s, list, builds: BuildLoad.withDetails(builds),
+                                               buildLimit: Int(prefs.maxBuildsAtOnce)))
             case .disk:
                 switch DiskAlertSource.choose(scannedAt: diskReport?.scannedAt, scanning: diskScanStep != nil, now: now) {
                 case .current: sendAlert(AlertRecommender.disk(s, diskReport))
@@ -704,6 +723,48 @@ final class AppModel: ObservableObject {
         refreshEvents()
     }
 
+    // MARK: - Pausing builds
+
+    /// The "Pause N builds" button: stops the newest builds over the limit, as of the last check.
+    func pauseExtraBuilds() {
+        let now = Date()
+        let extras = BuildPause.extras(BuildLoad.withDetails(builds), limit: Int(prefs.maxBuildsAtOnce))
+        let stopped = extras.compactMap { buildPauser.pause($0, now: now) }
+        guard !stopped.isEmpty else {
+            notifier.problem("Nothing to pause", "No more builds than your limit are running now.")
+            return
+        }
+        pausedBuilds += stopped
+        BuildPause.save(pausedBuilds, to: pausedBuildsURL)
+        builds.removeAll { b in stopped.contains { $0.pid == b.pid } }
+        let notice = BuildPause.pausedNotice(stopped)
+        notifier.buildsPaused(notice)
+        habitStore.log(.thresholdAlert, key: Resource.cpu.rawValue, name: notice.title, detail: notice.body, at: now)
+        refreshEvents()
+    }
+
+    /// Each check: continues what's left of builds that have ended, and one paused build once
+    /// fewer than the limit are working.
+    private func tendPausedBuilds() {
+        guard !pausedBuilds.isEmpty else { return }
+        let due = BuildPause.toResume(pausedBuilds, working: builds.count, limit: Int(prefs.maxBuildsAtOnce),
+                                      isAlive: buildPauser.isAlive)
+        guard !due.isEmpty else { return }
+        for b in due { buildPauser.resume(b) }
+        pausedBuilds.removeAll { due.contains($0) }
+        BuildPause.save(pausedBuilds, to: pausedBuildsURL)
+        if pausedBuilds.isEmpty { notifier.withdrawBuildsPaused() }
+    }
+
+    /// Continues every paused build now: the Resume button, quitting RamClean, and at launch
+    /// for any a crash left stopped.
+    func resumeAllBuilds() {
+        for b in pausedBuilds + BuildPause.load(from: pausedBuildsURL) { buildPauser.resume(b) }
+        pausedBuilds = []
+        BuildPause.save([], to: pausedBuildsURL)
+        notifier.withdrawBuildsPaused()
+    }
+
     /// The one-tap fix from an alert: quit the top app, or trash the biggest rebuildable cache.
     private func applyAlertFix(_ info: [AnyHashable: Any]) {
         guard let kind = (info["fixKind"] as? String).flatMap(AlertAction.Kind.init(rawValue:)),
@@ -711,6 +772,7 @@ final class AppModel: ObservableObject {
         switch kind {
         case .quit: quit(key: target, source: "alert")
         case .restart: restart(key: target)
+        case .pauseBuilds: pauseExtraBuilds()
         case .trash:
             let item = diskReport?.items.first { $0.path == target }
                 ?? DiskItem(name: (target as NSString).lastPathComponent, path: target, bytes: nil, kind: .cache, reason: "")

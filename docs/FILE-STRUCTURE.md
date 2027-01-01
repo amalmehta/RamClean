@@ -42,6 +42,8 @@ RamClean/
 │   │   ├── SystemSampler.swift   Memory, pressure, swap, CPU, disk (the costly free-space figure every 5 min)
 │   │   ├── CheckSchedule.swift   How often to check (relaxed while calm or away), timer tolerance, memory relief, when to retrain
 │   │   ├── ActiveWork.swift      Busy check: builds, Claude Code, audio, sleep assertions
+│   │   ├── BuildLoad.swift       Counts builds running together and names their projects, for the "too many builds at once" alert
+│   │   ├── BuildPause.swift      Pauses the builds over the limit, resumes them as room opens, and saves the list so none stays stopped
 │   │   ├── AudioActivity.swift   Which processes are playing audio, kept current by Core Audio's notices
 │   │   ├── ProcessTree.swift     Who started whom, built once per check
 │   │   ├── AppGrouper.swift      Helpers → apps; terminal work → hosting app
@@ -83,6 +85,8 @@ RamClean/
 │       ├── SmarterLearningTests.swift Restarts, model check, backing off, pressure, log tidying, Undo, leftovers, decisions
 │       ├── AutoCleanTests.swift  Automatic clean: schedule, early triggers, what it touches, learning
 │       ├── EasingTests.swift     Easing: which apps, staying eased, restoring, saving
+│       ├── BuildLoadTests.swift  Builds running together: what counts as one, project names, the alert, the limit setting
+│       ├── BuildPauseTests.swift Pausing and resuming builds: which ones, signal order, reused pids, the saved list, a real process
 │       ├── WeeklySummaryTests.swift This Week's sums against Fixtures/week-events.jsonl
 │       ├── HabitStoreSpeedTests.swift Habit log per-check costs: stats from day keys, five-minute save
 │       ├── LighterChecksTests.swift  Calm schedule, resting processes, audio notices, a stuck audio server, log and answer limits

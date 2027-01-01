@@ -31,6 +31,9 @@ public struct Preferences: Codable, Equatable, Sendable {
     public var cpuAlertPercent: Double = 97
     /// CPU has to stay over its line this long before alerting.
     public var cpuAlertMinutes: Double = 2
+    /// More builds than this working together, while CPU is over its line, is "too many builds
+    /// at once": the CPU alert then names the projects building instead of apps to quit.
+    public var maxBuildsAtOnce: Double = 3
     public var diskAlertUsedPercent: Double = 99
     /// While a resource stays over its line, alert again at most this often.
     public var alertRepeatMinutes: Double = 60
@@ -98,6 +101,7 @@ public struct Preferences: Codable, Equatable, Sendable {
         memoryAlertPercent = v(.memoryAlertPercent, memoryAlertPercent)
         cpuAlertPercent = v(.cpuAlertPercent, cpuAlertPercent)
         cpuAlertMinutes = v(.cpuAlertMinutes, cpuAlertMinutes)
+        maxBuildsAtOnce = v(.maxBuildsAtOnce, maxBuildsAtOnce)
         diskAlertUsedPercent = v(.diskAlertUsedPercent, diskAlertUsedPercent)
         alertRepeatMinutes = v(.alertRepeatMinutes, alertRepeatMinutes)
         staleDays = v(.staleDays, staleDays)

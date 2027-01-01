@@ -409,6 +409,7 @@ final class AppModel: ObservableObject {
             let groups = AppGrouper.group(tree, apps: running)
             let now = Date()
             let audio = audioMonitor.pids(now: now)
+            let onCall = CallHold.app(recording: audioMonitor.micPids(), groups: groups) != nil
             // Which apps are mid-build, running an agent, playing sound or keeping the Mac awake:
             // worked out here, once per check, so judging on the main thread only looks it up.
             var found = activeWork.update(groups: groups, tree: tree, assertions: assertions.latest(now: now),
@@ -420,7 +421,7 @@ final class AppModel: ObservableObject {
                 guard self.checkGuard.finish(check) else { return } // given up on: this is old
                 self.builds = builds
                 self.tendPausedBuilds()
-                self.assess(snapshot, groups, audio: audio, busy: busy)
+                self.assess(snapshot, groups, audio: audio, busy: busy, onCall: onCall)
                 Self.clearFinishedObjects()
             }
         }
@@ -435,8 +436,12 @@ final class AppModel: ObservableObject {
         NSApp.postEvent(event, atStart: false)
     }
 
-    private func assess(_ snapshot: SystemSnapshot, _ groups: [AppGroup], audio: Set<Int32>, busy: [String: ActiveWorkReason]) {
+    private func assess(_ snapshot: SystemSnapshot, _ groups: [AppGroup], audio: Set<Int32>, busy: [String: ActiveWorkReason],
+                        onCall: Bool = false) {
         let now = Date()
+        // Always updated, so turning the setting on mid-call doesn't restart the two hours.
+        let held = callHold.update(micInUse: onCall, now: now)
+        holdingForCall = prefs.holdQuestionsOnCalls && held
         creditForeground(now: now)
         let averages = cpuHistory.record(groups, now: now)
         let assessor = Assessor(prefs: prefs, frontmostKey: frontmost?.key, selfBundleID: Bundle.main.bundleIdentifier,
@@ -468,7 +473,7 @@ final class AppModel: ObservableObject {
         diskFullInDays = diskHistory.daysUntil(free: floor, now: now)
         measureFoldersIfDue(free: snapshot.diskFree, now: now)
         forgetGoneAppsIfDue(now: now)
-        if !notificationsPaused { checkDiskForecast(snapshot, now: now) }
+        if !notificationsPaused, !holdingForCall { checkDiskForecast(snapshot, now: now) }
         for (r, outcome) in kills.expire(now: now) { resolve(r, outcome, at: now) }
         learnSettledQuits(now: now)
         habitStore.saveIfDue(now: now)
@@ -481,9 +486,9 @@ final class AppModel: ObservableObject {
         checkEase(result, now: now)
         if pausedUntil.map({ $0 <= now }) ?? false { resumeNotifications() }
         guard !notificationsPaused else { return }
-        checkWeeklySummary(now: now)
+        if !holdingForCall { checkWeeklySummary(now: now) }
         let policy = SuggestionPolicy(prefs: prefs)
-        if !confirming, let pick = policy.pick(from: result, system: snapshot, lastNotified: lastNotified,
+        if !holdingForCall, !confirming, let pick = policy.pick(from: result, system: snapshot, lastNotified: lastNotified,
                                   lastAnyNotification: lastAnyNotification, history: { store.suggestionHistory(for: $0) },
                                   ignoredInARow: SuggestionPolicy.ignoredInARow(habitStore.recentEvents),
                                   eased: easeLedger.keys, now: now) {
@@ -693,7 +698,7 @@ final class AppModel: ObservableObject {
             let busy = await isBusyNow(a.group.pids)
             confirming = false
             if busy { assertions.invalidate(); return } // the next check marks it busy
-            guard !notificationsPaused, !Self.runningApps(a.group.habitKey).isEmpty else { return }
+            guard !notificationsPaused, !holdingForCall, !Self.runningApps(a.group.habitKey).isEmpty else { return }
             suggest(a, now: Date())
         }
     }
@@ -1117,6 +1122,9 @@ final class AppModel: ObservableObject {
 
     /// Apps that have stopped responding by themselves (see `checkStuck`).
     var stuckWatch = StuckWatch()
+    /// Questions wait while a Dock app is using the microphone (see `CallHold`).
+    var callHold = CallHold()
+    var holdingForCall = false
     var stuckChecking = false
 
     private nonisolated static let axTimeout: Float = 0.25

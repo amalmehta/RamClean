@@ -81,6 +81,7 @@ RamClean/
 │   │   ├── AutoCleanUndo.swift   What the last automatic clean did, saved for Undo
 │   │   ├── QuietWork.swift       The "Today: eased…, quit…" line for the menu bar panel
 │   │   ├── Stuck.swift           When an app counts as stopped responding, and the notice
+│   │   ├── CallHold.swift        When questions wait because an app is using the microphone
 │   │   ├── AwayRestart.swift     Which swollen apps to restart while you're away, and the notice
 │   │   ├── Easing.swift          Easing: which apps to slow to background priority, and when to restore them
 │   │   ├── AppLeftovers.swift    An uninstalled app's data in ~/Library
@@ -98,6 +99,7 @@ RamClean/
 │       ├── AutoCleanTests.swift  Automatic clean: schedule, early triggers, what it touches, learning
 │       ├── QuietWorkTests.swift  The Today line: what counts, only today, wording
 │       ├── StuckTests.swift      Stopped responding: the 3-minute wait, recovery, overload
+│       ├── CallHoldTests.swift   Calls: which apps count, the two-hour limit, the microphone read
 │       ├── AwayRestartTests.swift Away restart: when it may run, which apps, once a day, the notice
 │       ├── EasingTests.swift     Easing: which apps, staying eased, restoring, saving
 │       ├── BuildLoadTests.swift  Builds running together: what counts as one, project names, the alert, the limit setting

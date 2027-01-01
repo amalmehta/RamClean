@@ -81,6 +81,9 @@ private struct GeneralSettings: View {
                 Text("Not running yet: it needs Accessibility access (below) to ask apps whether they're answering.")
                     .font(.caption).foregroundStyle(.orange)
             }
+            Toggle("Hold questions while I'm on a call", isOn: $model.prefs.holdQuestionsOnCalls)
+            Text("While an app is using the microphone (a call, a recording), RamClean doesn't ask \"Quit…?\", and the weekly summary, the disk forecast and stopped-responding notices wait too. They come once the microphone is let go, if they're still true; after two hours of one stretch they come anyway. Alerts that the Mac is struggling right now, and answers to something you did, aren't held.")
+                .font(.caption).foregroundStyle(.secondary)
             Picker("Check every", selection: $model.prefs.checkInterval) {
                 ForEach([5.0, 10, 15, 30, 60, 120], id: \.self) { Text("\(Int($0)) seconds").tag($0) }
             }

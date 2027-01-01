@@ -13,6 +13,9 @@ extension AppModel {
             if !prefs.noticeStuckApps, !stuckWatch.open.isEmpty { endStuck() }
             return
         }
+        // On a call the asking waits too. What's already known is kept, so an app that stopped
+        // answering before the call is told about as soon as the call ends.
+        if holdingForCall { return }
         let apps = list.filter { a in
             let key = a.group.habitKey
             return a.group.kind == .app && a.group.mainPID != nil && frontmost?.key != key && !quitting.contains(key) && !pendingRelaunch.contains(key)

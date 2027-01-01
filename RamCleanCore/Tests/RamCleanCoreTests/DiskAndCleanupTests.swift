@@ -51,6 +51,26 @@ final class DiskAndCleanupTests: XCTestCase {
         XCTAssertNil(s.folders[root + "/a/b/c"], "under 100 MB")
     }
 
+    func testMeasuringReadsOnlyAFewFoldersAtOnce() throws {
+        for i in 0..<40 {
+            try FileManager.default.createDirectory(at: dir.appendingPathComponent("\(i)/inside"), withIntermediateDirectories: true)
+        }
+        let lock = NSLock()
+        var reading = 0, most = 0, read = 0
+        DiskScanner.walkFolders([DiskScanner.realPath(dir.path)], workers: FolderSizes.workers, isCancelled: { false }, visit: { _, path, _, fd, buf in
+            lock.lock(); reading += 1; most = max(most, reading); read += 1; lock.unlock()
+            var subdirs: [String] = []
+            DiskScanner.forEachEntry(fd, buffer: buf) { name, type, _ in
+                if type == VDIR.rawValue { subdirs.append(path + "/" + String(cString: name)) }
+            }
+            usleep(1000)
+            lock.lock(); reading -= 1; lock.unlock()
+            return subdirs
+        })
+        XCTAssertEqual(read, 81, "the root, 40 folders and one inside each")
+        XCTAssertLessThanOrEqual(most, 2, "it leaves the other cores to you")
+    }
+
     func measure(_ root: String) -> FolderSizes {
         var known = PackageSizes()
         return FolderSizes.measure([root], free: 1, known: &known)

@@ -122,7 +122,15 @@ final class AppModel: ObservableObject {
     /// Lives on `samplingQueue` with the samplers.
     private var activeWork = ActiveWorkTracker()
     /// The builds working in the last check, for the "too many builds at once" alert.
-    private var builds: [BuildJob] = []
+    private var builds: [BuildJob] = [] {
+        didSet {
+            let extra = BuildPause.extras(builds, limit: Int(prefs.maxBuildsAtOnce)).count
+            if extra != extraBuilds { extraBuilds = extra }
+        }
+    }
+    /// How many of them are over the limit: what the menu bar's Pause button would stop. Only
+    /// published when it changes, so a check doesn't redraw the panel for nothing.
+    @Published private(set) var extraBuilds = 0
     /// Builds RamClean has paused and owes a restart; saved so a crash can't leave them stopped.
     @Published private(set) var pausedBuilds: [PausedBuild] = []
     private let buildPauser = BuildPauser()
@@ -227,6 +235,8 @@ final class AppModel: ObservableObject {
         }
         freed = Freed(names: ["Preview"], bytes: 1 << 30)
     }
+
+    func show(builds jobs: [BuildJob]) { builds = jobs }
 #endif
 
     func start() {
@@ -823,22 +833,30 @@ final class AppModel: ObservableObject {
 
     // MARK: - Pausing builds
 
-    /// The "Pause N builds" button: stops the newest builds over the limit, as of the last check.
+    /// The "Pause N builds" button, on the alert and in the menu bar: stops the newest builds
+    /// over the limit, as of the last check.
     func pauseExtraBuilds() {
         let now = Date()
-        let extras = BuildPause.extras(BuildLoad.withDetails(builds), limit: Int(prefs.maxBuildsAtOnce))
-        let stopped = extras.compactMap { buildPauser.pause($0, now: now) }
+        let stopped = stopExtraBuilds(now: now)
         guard !stopped.isEmpty else {
             notifier.problem("Nothing to pause", "No more builds than your limit are running now.")
             return
         }
-        pausedBuilds += stopped
-        BuildPause.save(pausedBuilds, to: pausedBuildsURL)
-        builds.removeAll { b in stopped.contains { $0.pid == b.pid } }
         let notice = BuildPause.pausedNotice(stopped)
         notifier.buildsPaused(notice)
         habitStore.log(.thresholdAlert, key: Resource.cpu.rawValue, name: notice.title, detail: notice.body, at: now)
         refreshEvents()
+    }
+
+    /// Stops them and remembers them, with no notice. Returns the ones that were stopped.
+    func stopExtraBuilds(now: Date) -> [PausedBuild] {
+        let extras = BuildPause.extras(BuildLoad.withDetails(builds), limit: Int(prefs.maxBuildsAtOnce))
+        let stopped = extras.compactMap { buildPauser.pause($0, now: now) }
+        guard !stopped.isEmpty else { return [] }
+        pausedBuilds += stopped
+        BuildPause.save(pausedBuilds, to: pausedBuildsURL)
+        builds.removeAll { b in stopped.contains { $0.pid == b.pid } }
+        return stopped
     }
 
     /// Each check: continues what's left of builds that have ended, and one paused build once

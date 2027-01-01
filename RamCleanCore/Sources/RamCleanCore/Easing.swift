@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import IOKit.ps
 
 /// Easing: an app burning CPU in the background is moved to macOS's background priority
 /// instead of being asked about. It keeps running with its windows and tabs as they are, only
@@ -26,6 +27,16 @@ public enum Ease {
         var load = [Double](repeating: 0, count: 1)
         guard getloadavg(&load, 1) == 1 else { return nil }
         return load[0] / Double(max(1, ProcessInfo.processInfo.activeProcessorCount))
+    }
+
+    /// True when background CPU costs more than usual: the Mac is on battery, in Low Power
+    /// Mode, or hot enough that macOS is holding it back. Easing then starts at a lower line.
+    public static func saving() -> Bool {
+        let info = ProcessInfo.processInfo
+        if info.isLowPowerModeEnabled { return true }
+        if info.thermalState == .serious || info.thermalState == .critical { return true }
+        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return false }
+        return IOPSGetProvidingPowerSourceType(blob)?.takeUnretainedValue() as String? == kIOPMBatteryPowerKey
     }
 }
 
@@ -65,6 +76,13 @@ public struct EaseLedger: Codable, Equatable, Sendable {
     public static let backOffLoad = 2.0
     /// ...and comes back once it's under this, so it doesn't flip at the line.
     public static let resumeLoad = 1.5
+    /// On battery, in Low Power Mode or when hot, an app is eased at this share of the CPU-hog line.
+    public static let savingShare = 0.5
+
+    /// The average CPU (% of one core) at which an app is eased.
+    public static func line(prefs: Preferences, saving: Bool) -> Double {
+        saving ? prefs.cpuHogPercent * savingShare : prefs.cpuHogPercent
+    }
 
     public init() {}
 
@@ -74,11 +92,11 @@ public struct EaseLedger: Codable, Equatable, Sendable {
     /// An app may be eased when nothing protects it (so it isn't in front, wasn't used in the
     /// last `recentUseMinutes`, isn't building, playing audio, keeping the Mac awake, running
     /// terminal work, a busy work tool or on your always-keep list), it has a Dock icon, and its
-    /// average CPU over the last few checks is at or over the CPU-hog line.
-    public static func shouldEase(_ a: Assessment, prefs: Preferences) -> Bool {
+    /// average CPU over the last few checks is at or over the CPU-hog line (half of it when `saving`).
+    public static func shouldEase(_ a: Assessment, prefs: Preferences, saving: Bool = false) -> Bool {
         guard prefs.easeEnabled, a.group.kind == .app else { return false }
         if case .protected = a.verdict { return false }
-        return a.cpuAverage >= prefs.cpuHogPercent
+        return a.cpuAverage >= line(prefs: prefs, saving: saving)
     }
 
     /// An eased app stays eased while it's out of the way, however little CPU it then gets (being
@@ -92,8 +110,10 @@ public struct EaseLedger: Codable, Equatable, Sendable {
 
     /// Call once per check with every assessment. Returns what to do; the ledger is already updated.
     /// `loadPerCore` is `Ease.loadPerCore()`: at `backOffLoad` or more every eased app is restored
-    /// and none is eased, until it drops under `resumeLoad`.
-    public mutating func update(_ assessments: [Assessment], prefs: Preferences, loadPerCore: Double = 0, now: Date) -> Change {
+    /// and none is eased, until it drops under `resumeLoad`. `saving` is `Ease.saving()`: it only
+    /// lowers the line for easing; an app eased on battery stays eased when you plug in, until
+    /// you switch to it.
+    public mutating func update(_ assessments: [Assessment], prefs: Preferences, loadPerCore: Double = 0, saving: Bool = false, now: Date) -> Change {
         backedOff = loadPerCore >= Self.backOffLoad || (backedOff && loadPerCore >= Self.resumeLoad)
         var prefs = prefs
         if backedOff { prefs.easeEnabled = false }
@@ -119,7 +139,7 @@ public struct EaseLedger: Codable, Equatable, Sendable {
                 eased[key]?.pids = current
             }
         }
-        for a in assessments where eased[a.group.habitKey] == nil && Self.shouldEase(a, prefs: prefs) {
+        for a in assessments where eased[a.group.habitKey] == nil && Self.shouldEase(a, prefs: prefs, saving: saving) {
             let entry = Entry(name: a.group.name, pids: Set(a.group.pids), since: now, cpu: a.cpuAverage)
             eased[a.group.habitKey] = entry
             change.slow += a.group.pids.sorted()

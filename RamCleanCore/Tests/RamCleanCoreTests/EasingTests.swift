@@ -141,6 +141,26 @@ final class EasingTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(EaseLedger.self, from: old).allPIDs, [10, 11])
     }
 
+    func testOnBatteryOrHotTheLineIsHalfAndPluggingInDoesntRestore() {
+        XCTAssertEqual(EaseLedger.line(prefs: on, saving: false), on.cpuHogPercent)
+        XCTAssertEqual(EaseLedger.line(prefs: on, saving: true), on.cpuHogPercent / 2)
+        var ledger = EaseLedger()
+        let mild = [app("Slack", cpu: on.cpuHogPercent / 2 + 1, pids: [20]), app("Notes", cpu: on.cpuHogPercent / 2 - 1, pids: [30]),
+                    app("Music", cpu: 150, verdict: .protected(.busy(.playingAudio)), pids: [40])]
+        XCTAssertTrue(ledger.update(mild, prefs: on, now: now).isEmpty, "plugged in and cool: under the line")
+        XCTAssertEqual(ledger.update(mild, prefs: on, saving: true, now: now).slow, [20], "protections still hold")
+        XCTAssertTrue(ledger.update(mild, prefs: on, saving: false, now: now).isEmpty, "plugged back in: stays eased")
+        XCTAssertEqual(ledger.keys, ["Slack"])
+        var off = on; off.easeEnabled = false
+        var none = EaseLedger()
+        XCTAssertTrue(none.update(mild, prefs: off, saving: true, now: now).isEmpty, "never when easing is off")
+        XCTAssertTrue(none.update(mild, prefs: on, loadPerCore: 3, saving: true, now: now).isEmpty, "overload still wins")
+    }
+
+    func testSavingReadsThePowerStateWithoutCrashing() {
+        _ = Ease.saving()
+    }
+
     func testLoadPerCoreReadsSomethingSensible() throws {
         let load = try XCTUnwrap(Ease.loadPerCore())
         XCTAssertGreaterThanOrEqual(load, 0)

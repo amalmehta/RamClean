@@ -68,8 +68,9 @@ extension AppModel {
     static let scannedProtectedKey = "RamCleanScannedProtectedFolders"
 
     /// Measures where the disk space is once a day, and again when a lot goes at once, so an alert
-    /// can name what grew (`FolderSizeLog`). Takes minutes on a big home folder: at background priority,
-    /// macOS held its disk reads back so much that it took over half an hour.
+    /// can name what grew (`FolderSizeLog`). Takes minutes on a big home folder: it reads two
+    /// folders at a time to leave the Mac free, and at background priority macOS held its disk reads
+    /// back so much that it took over half an hour.
     func measureFoldersIfDue(free: Int64, now: Date) {
         guard !measuringFolders, folderSizes.isDue(free: free, now: now) else { return }
         measuringFolders = true

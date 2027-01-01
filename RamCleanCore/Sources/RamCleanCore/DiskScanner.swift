@@ -823,8 +823,9 @@ public struct DiskScanner {
     /// read. `visit` gets a folder's tree (index into `roots`), path, depth below its root, open
     /// descriptor and a reusable `bulkBufferSize` buffer, and returns the subfolders to read next.
     /// `finished` is called once per tree when every folder in it has been read.
+    /// `workers` is how many folders are read at once: one per core unless the caller is in no hurry.
     /// Splitting the work per folder instead (nested concurrentPerform) ran 2-5x slower on a busy Mac.
-    static func walkFolders(_ roots: [String], isCancelled: () -> Bool,
+    static func walkFolders(_ roots: [String], workers: Int = max(4, ProcessInfo.processInfo.activeProcessorCount), isCancelled: () -> Bool,
                             visit: (Int, String, Int, Int32, UnsafeMutableRawPointer) -> [String],
                             finished: (Int) -> Void = { _ in }) {
         guard !roots.isEmpty else { return }
@@ -835,7 +836,7 @@ public struct DiskScanner {
         withoutActuallyEscaping(isCancelled) { isCancelled in
             withoutActuallyEscaping(visit) { visit in
                 withoutActuallyEscaping(finished) { finished in
-                    DispatchQueue.concurrentPerform(iterations: max(4, ProcessInfo.processInfo.activeProcessorCount)) { _ in
+                    DispatchQueue.concurrentPerform(iterations: max(1, workers)) { _ in
                         let buf = UnsafeMutableRawPointer.allocate(byteCount: bulkBufferSize, alignment: 8)
                         defer { buf.deallocate() }
                         while true {

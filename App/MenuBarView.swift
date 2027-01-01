@@ -68,6 +68,13 @@ struct MenuBarView: View {
                 QuitAnyAppMenu()
             }
             Divider()
+            // Here as well as on the alert, whose banner is gone in seconds.
+            if model.extraBuilds > 0 {
+                Button("\(BuildPause.buttonLabel(model.extraBuilds)) over your limit of \(Int(model.prefs.maxBuildsAtOnce))", systemImage: "hammer.fill") { model.pauseExtraBuilds() }
+                    .tint(.orange)
+                    .buttonStyle(.borderedProminent)
+                    .help("Stops the newest builds where they are, so the ones closest to finishing get the Mac. RamClean starts them again one at a time as the others finish.")
+            }
             if !model.pausedBuilds.isEmpty {
                 Button("Resume \(model.pausedBuilds.count) paused build\(model.pausedBuilds.count == 1 ? "" : "s")") { model.resumeAllBuilds() }
                     .buttonStyle(.borderless)

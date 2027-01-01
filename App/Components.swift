@@ -35,8 +35,9 @@ struct UsageBar: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(title).font(.headline)
                 Spacer()
+                // No rolling digits: with a live reading every 2 s they cost more than half of what the
+                // window used (4.2 s of CPU per 30 s with them, 1.6 s without, in a probe, 2026-12-31).
                 Text("\(Int((value * 100).rounded()))%").font(.title2.weight(.semibold)).monospacedDigit()
-                    .contentTransition(.numericText(value: value))
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {

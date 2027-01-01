@@ -73,7 +73,12 @@ public final class AudioMonitor: @unchecked Sendable {
     private var watched: Set<AudioObjectID> = []
 
     /// `source` (what's playing) and `micSource` (what's taking sound in) stand in for Core Audio in tests.
-    public init(source: (() -> Set<Int32>)? = nil, micSource: (() -> Set<Int32>)? = nil) {
+    public init(source: (() -> Set<Int32>)? = nil) {
+        self.source = source
+        self.micSource = nil
+    }
+
+    public init(source: @escaping () -> Set<Int32>, micSource: @escaping () -> Set<Int32>) {
         self.source = source
         self.micSource = micSource
     }

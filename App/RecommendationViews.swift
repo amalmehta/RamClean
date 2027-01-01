@@ -79,8 +79,8 @@ struct RecommendationRow: View {
                         .accessibilityLabel("Force Quit \(g.name)")
                 } else if model.quitting.contains(key) {
                     QuittingLabel()
-                } else if case .protected = assessment.verdict {
-                    if let growth = model.grown[key] { RestartButton(name: g.name, key: key, growth: growth) }
+                } else if assessment.isProtected {
+                    ProtectedActions(assessment: assessment, source: "recommendations")
                 } else {
                     HStack(spacing: 6) {
                         Button("Quit") { model.quit(key: key, source: "recommendations") }.controlSize(.small)

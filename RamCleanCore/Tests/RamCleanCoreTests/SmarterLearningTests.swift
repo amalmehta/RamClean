@@ -329,6 +329,50 @@ final class DecisionTests: XCTestCase {
         XCTAssertTrue(QuitRisk.reason(unsaved: false, front: true)!.contains("using it"))
     }
 
+    func testQuittingAProtectedAppWarnsOnlyAboutWorkItWouldStop() {
+        func ask(_ p: ProtectionReason, unsaved: Bool = false) -> String? { QuitRisk.reason(unsaved: unsaved, front: false, protection: p) }
+        XCTAssertTrue(ask(.hostsCommandLine(["claude"]))!.contains("claude"))
+        XCTAssertTrue(ask(.busy(.building(tool: "swiftc")))!.contains("swiftc"))
+        XCTAssertNotNil(ask(.busyWork(cpu: 80)))
+        for p in [ProtectionReason.alwaysKeep, .recentlyUsed(minutes: 2), .learning(minutes: 1), .menuBarUtility] { XCTAssertNil(ask(p)) }
+        let both = ask(.busy(.playingAudio), unsaved: true)!
+        XCTAssertTrue(both.contains("unsaved") && both.contains("Playing audio"))
+    }
+
+    func testRecentReadingsKeepThreeMinutesAndPlaceThemByTime() {
+        var r = RecentReadings()
+        func add(_ s: TimeInterval, _ used: UInt64) { r.add(SystemSnapshot(totalMemory: 100, usedMemory: used, cpuPercent: 250), at: at(s)) }
+        XCTAssertTrue(r.points(\.memory).isEmpty)
+        add(0, 10); add(100, 40); add(190, 50)
+        XCTAssertEqual(r.readings.map(\.memory), [0.4, 0.5]) // the first is over 3 minutes old
+        XCTAssertEqual(r.points(\.memory), [.init(x: 0.5, y: 0.4), .init(x: 1, y: 0.5)])
+        XCTAssertEqual(r.points(\.cpu).last?.y, 1) // never off the graph
+        add(20, 30) // the clock went back
+        XCTAssertEqual(r.readings.count, 1)
+    }
+
+    func testYouCanQuitAnyAppButRamCleanAndTheDesktop() {
+        func can(_ path: String?, _ kind: GroupKind = .app, id: String = "x") -> Bool {
+            ProtectionRules.canQuit(AppGroup(id: path ?? "p", kind: kind, name: "X", bundleID: id, bundlePath: path, mainPID: 1, pids: [1],
+                                             memoryBytes: 1, cpuPercent: 0, hostedCommands: ["claude"], hostedCPUPercent: 0), selfBundleID: "me")
+        }
+        XCTAssertTrue(can("/Applications/Terminal.app"))
+        XCTAssertTrue(can("/Applications/Dropbox.app", .menuBar))
+        XCTAssertTrue(can("/System/Applications/System Settings.app", id: "com.apple.systempreferences"))
+        XCTAssertFalse(can("/Applications/RamClean.app", id: "me"))
+        XCTAssertFalse(can("/System/Library/CoreServices/Dock.app", .menuBar))
+        XCTAssertFalse(can("/usr/libexec/thing", .background))
+        XCTAssertFalse(can(nil, .commandLine))
+    }
+
+    func testQuittingByChoiceCountsAsFreedButTeachesNothing() {
+        let e = HabitEvent(date: t0, kind: .quitByChoice, key: "a", name: "A", detail: nil, bytes: 5)
+        let s = WeeklySummary.make(events: [e], interval: DateInterval(start: at(-10), end: at(10)))
+        XCTAssertEqual(s.quits, 1)
+        XCTAssertEqual(s.memoryFreed, 5)
+        XCTAssertEqual(s.accepted, 0)
+    }
+
     func testForceQuitIsOfferedAfterThreeSilencesOrAtTheDeadline() {
         var w = ForceQuitWatch(asked: t0, after: 10)
         XCTAssertFalse(w.offer(responding: false, now: at(1)))

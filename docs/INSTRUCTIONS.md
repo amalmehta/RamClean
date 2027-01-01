@@ -55,7 +55,7 @@ To time a real disk scan of your home folder, step by step:
 cd RamCleanCore && RAMCLEAN_BENCH=1 swift test --filter ScanBenchmark
 ```
 
-The 216 core tests (4 opt-in benchmarks are skipped) cover automatic cleaning (when it runs, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
+The 220 core tests (4 opt-in benchmarks are skipped) cover automatic cleaning (when it runs, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
 
 To check every page of the app with sample data (it reads what each page shows, without running RamClean):
 
@@ -124,14 +124,18 @@ How it learns: an automatic quit isn't your answer, so it doesn't teach the mode
 
 Good to know: without Accessibility access RamClean can't see unsaved changes; the app's own "Save changes?" prompt is then the backstop, and the app stays open. Projects in Desktop, Documents or Downloads are only searched once you've opened the Disk list yourself, since that may raise a macOS permission prompt. Undo works for a week, even if RamClean restarts; after that, folders are still in the Trash (Put Back in Finder).
 
+**Live bars.** While a RamClean window or the menu bar panel is open, Memory and CPU update every 2 seconds, with the last 3 minutes drawn behind them. When an app quits, its row slides away and a note says about how much memory came back. With Reduce Motion on (System Settings → Accessibility → Motion or Display), nothing animates.
+
 **Overview window.** Shows memory, CPU and disk use, and every Dock app with its memory, its CPU (averaged over the last few checks) and RamClean's verdict:
 
 - **Deadweight NN%** (orange). RamClean thinks you could quit it.
 - **Keep · NN%** (green). Not idle enough or used often enough to suggest.
 - **Busy** (blue tag by the name, with the reason). Never suggested while it lasts: it's building (a compiler or bundler is working under it), Claude Code inside it is running tasks, it's playing audio, or it's keeping the Mac awake. It stays busy for 2 minutes after the last sign, and any "Quit?" notification about it is taken back.
-- **Lock + reason** (gray). Protected and never suggested: you're using it, it's running a command in a terminal (like `claude`), it's a busy work tool, it's on your always-keep list, it's part of macOS, or RamClean is still learning about it.
+- **Lock + reason** (gray). Protected and never suggested: you're using it, it's running a command in a terminal (like `claude`), it's a busy work tool, it's on your always-keep list, it's part of macOS, or RamClean is still learning about it. You can still quit it yourself.
 
 **Quit** asks the app to quit politely. If it's still running after 8 seconds (you can change this), RamClean offers **Force Quit**. The 👍 button means "keep this". Both buttons are answers the model learns from.
+
+**You can quit any app, protected or not.** Protection only limits what RamClean suggests or does by itself. Every app has a **Quit** button in the Overview (menu bar apps are in the list at the bottom, and ⌘F finds one by name), and **Quit any app** in the menu bar panel lists everything open, biggest first. RamClean asks first if the app has unsaved changes, is in front, or is in the middle of something, like a build or a terminal running `claude`; then it does what you say. Quitting a protected app teaches the model nothing. The exceptions are RamClean itself (use its power button), the parts of macOS that run your desktop, like Finder and the Dock, and command-line tools and background processes, which aren't apps.
 
 Rows stay in place while the pointer is over the list, and re-sort by memory at most once a minute or when you click **Refresh**, so a click never lands on the wrong app.
 

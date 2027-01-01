@@ -19,6 +19,7 @@ RamClean/
 │   ├── AppModel+AutoClean.swift  Automatic cleans and their Undo
 │   ├── AppModel+Disk.swift       Disk scans, Move to Trash, uninstall leftovers, moving files off the Mac
 │   ├── AppModel+Licence.swift    Trial and licence
+│   ├── Live.swift                Live memory and CPU readings, the graphs behind the bars, and motion
 │   ├── Notifier.swift            Notifications with Quit / Keep / Always keep / Force Quit buttons
 │   ├── MainView.swift            Sidebar window, Overview page, app rows, stable row order
 │   ├── ThisWeekView.swift        This Week: memory and disk freed, answers, what the model learned, per-app reset
@@ -52,6 +53,7 @@ RamClean/
 │   │   ├── SafeFile.swift        Saving that survives a full disk and damaged files
 │   │   ├── MemoryFootprint.swift RamClean's own memory, and handing free pages back to macOS
 │   │   ├── Features.swift        Model features and the rule-of-thumb score
+│   │   ├── RecentReadings.swift  The last 3 minutes of memory and CPU, for the graphs
 │   │   ├── Protection.swift      Never-suggest rules
 │   │   ├── DeadweightModel.swift Training answers, the saved model, scoring and blending
 │   │   ├── UsageModel.swift      What's learned: where you draw the line on the rule-of-thumb score

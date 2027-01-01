@@ -124,7 +124,7 @@ struct ActivityView: View {
         case .launched: return "Opened"
         case .terminated: return "Closed"
         case .suggested: return "Suggested quitting"
-        case .quitBySuggestion: return "You quit"
+        case .quitBySuggestion, .quitByChoice: return "You quit"
         case .kept: return "You kept"
         case .alwaysKept: return "Always keep:"
         case .forceQuit: return "Force quit"
@@ -149,7 +149,7 @@ struct ActivityView: View {
         case .launched: return "arrow.up.forward.app"
         case .terminated: return "xmark.app"
         case .suggested: return "bell"
-        case .quitBySuggestion, .forceQuit: return "moon.zzz.fill"
+        case .quitBySuggestion, .quitByChoice, .forceQuit: return "moon.zzz.fill"
         case .kept, .alwaysKept: return "hand.thumbsup.fill"
         case .regretRelaunch: return "arrow.uturn.backward"
         case .stayedClosed: return "checkmark.circle"
@@ -170,7 +170,7 @@ struct ActivityView: View {
     }
     private func color(_ k: HabitEventKind) -> Color {
         switch k {
-        case .quitBySuggestion, .forceQuit, .suggested, .autoQuit: return .orange
+        case .quitBySuggestion, .quitByChoice, .forceQuit, .suggested, .autoQuit: return .orange
         case .kept, .alwaysKept: return .green
         case .regretRelaunch, .autoReopened, .diskWarning, .thresholdAlert: return .red
         default: return .secondary

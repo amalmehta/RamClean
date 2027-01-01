@@ -51,6 +51,9 @@ public enum HabitEventKind: String, Codable, Sendable {
     /// Moved to the Trash by an automatic clean rather than by you. Counts as freed space like
     /// `movedToTrash`; logged apart so the Activity Log can say who did it.
     case autoTrashed
+    /// You quit a protected app from RamClean: your choice, not an answer about whether it's
+    /// deadweight. Logged once it has exited, with the memory it was using.
+    case quitByChoice
 }
 
 public struct HabitEvent: Codable, Equatable, Sendable, Identifiable {

@@ -20,11 +20,18 @@ final class AppModel: ObservableObject {
     private(set) var assessments: [Assessment] = [] { willSet { uiWillChange() } }
     /// The menu bar item, always on screen, so it watches only what it shows.
     let menuBar = MenuBarStatus()
+    /// Memory and CPU every 2 seconds while there's something on screen to show them.
+    let live = LiveReadings()
+    /// What just quit and the memory it gave back, for a few seconds.
+    @Published private(set) var freed: Freed?
+    private var freedClears: Task<Void, Never>?
     @Published private(set) var modelStatus = ModelStatus()
     @Published private(set) var events: [HabitEvent] = []
     @Published private(set) var awaitingForceQuit: Set<String> = []
     /// Apps asked to quit that haven't exited yet, so their Quit button can show progress.
     @Published private(set) var quitting: Set<String> = []
+    /// Protected apps you chose to quit, with the memory each was using, until they exit.
+    private var quitByChoice: [String: UInt64] = [:]
     /// Apps whose memory has swelled since they started, by key: restarting frees the growth.
     private(set) var grown: [String: MemoryGrowth.Growth] = [:] { willSet { if newValue != grown { uiWillChange() } } }
     /// Days until the disk reaches its alert line at the current rate, when it's shrinking.
@@ -200,6 +207,13 @@ final class AppModel: ObservableObject {
     /// For the page tests: shows these instead of what's running on this Mac.
     func show(_ s: SystemSnapshot, _ apps: [Assessment], diskFullInDays days: Double?) {
         system = s; assessments = apps; diskFullInDays = days
+        for i in 0..<30 {
+            var then = s
+            then.usedMemory = s.usedMemory - UInt64(29 - i) << 27
+            then.cpuPercent = s.cpuPercent + Double(i * 7 % 20)
+            live.note(then, at: Date().addingTimeInterval(Double(i - 29) * 6))
+        }
+        freed = Freed(names: ["Preview"], bytes: 1 << 30)
     }
 #endif
 
@@ -323,6 +337,7 @@ final class AppModel: ObservableObject {
                         if !visible { self.relief.windowClosed(now: Date()) }
                         if self.calm { self.scheduleTimer() }
                     }
+                    self.live.run(visible)
                     guard visible, self.uiStale else { return }
                     self.uiStale = false
                     self.objectWillChange.send()
@@ -386,6 +401,7 @@ final class AppModel: ObservableObject {
 
         system = snapshot
         menuBar.update(snapshot)
+        live.note(snapshot)
         setCalm(CheckSchedule.isCalm(snapshot, prefs: prefs))
         assessments = result
         for a in result { lastAssessed[a.group.habitKey] = a }
@@ -481,13 +497,7 @@ final class AppModel: ObservableObject {
                 let key = Self.key(a)
                 // Asked before the lines below clear RamClean's own bookkeeping for this quit.
                 self.learnFromManualQuit(a, key: key)
-                if self.pendingRelaunch.remove(key) != nil { self.relaunch(key: key) }
-                let wasQuitting = self.quitting.remove(key) != nil
-                if self.awaitingForceQuit.remove(key) != nil || wasQuitting { self.appExited(key) }
-                // Its "Quit?" and "didn't quit" notifications are moot now, however it quit.
-                self.notifier.withdraw(["suggest-\(key)", "force-\(key)"])
-                // An automatic clean sends one notice for everything it did, not one per app.
-                if let r = self.kills.noteTerminated(key: key, at: Date()), r.source != Self.autoCleanSource { self.announceQuit(r) }
+                self.exited(key, name: Self.name(a))
                 if a.activationPolicy == .regular, !TestBuild.isOne(path: a.bundleURL?.path) {
                     self.habitStore.noteClosed(key: key, at: Date())
                     self.habitStore.log(.terminated, key: key, name: Self.name(a), at: Date())
@@ -495,6 +505,35 @@ final class AppModel: ObservableObject {
                 }
             }
         })
+    }
+
+    /// An app is gone: finish whatever RamClean was doing about it.
+    private func exited(_ key: String, name: String) {
+        if pendingRelaunch.remove(key) != nil { relaunch(key: key) }
+        let wasQuitting = quitting.remove(key) != nil
+        if awaitingForceQuit.remove(key) != nil || wasQuitting { appExited(key) }
+        // Its "Quit?" and "didn't quit" notifications are moot now, however it quit.
+        notifier.withdraw(["suggest-\(key)", "force-\(key)"])
+        // An automatic clean sends one notice for everything it did, not one per app.
+        if let r = kills.noteTerminated(key: key, at: Date()), r.source != Self.autoCleanSource {
+            announceQuit(r)
+            showFreed(name, r.memoryBytes ?? 0)
+        }
+        if let memory = quitByChoice.removeValue(forKey: key) {
+            habitStore.log(.quitByChoice, key: key, name: name, bytes: memory, at: Date())
+            refreshEvents()
+            showFreed(name, memory)
+        }
+    }
+
+    /// Several quits close together add up in one note.
+    private func showFreed(_ name: String, _ bytes: UInt64) {
+        freed = Freed(names: (freed?.names ?? []) + [name], bytes: (freed?.bytes ?? 0) + bytes)
+        freedClears?.cancel()
+        freedClears = Task {
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { freed = nil }
+        }
     }
 
     /// You quit an app yourself (Cmd-Q, the Dock) that you weren't using and RamClean doesn't
@@ -507,6 +546,7 @@ final class AppModel: ObservableObject {
         }
         let last = lastAssessed[key]
         let byRamClean = quitting.contains(key) || awaitingForceQuit.contains(key) || pendingRelaunch.contains(key)
+            || quitByChoice[key] != nil
             || kills.pending.contains { $0.key == key }
         let alwaysKept = prefs.alwaysKeep.contains(key) || prefs.matches(prefs.alwaysKeep, a.bundleIdentifier)
         guard ManualQuit.shouldLearn(isRegular: a.activationPolicy == .regular, quitByRamClean: byRamClean,
@@ -769,21 +809,35 @@ final class AppModel: ObservableObject {
     /// Asks the app to quit normally, so it can save or prompt. Apps with unsaved changes, or
     /// the one you're using, need a confirmation first. The unsaved check runs off the main
     /// thread, and the quit request goes out before any bookkeeping.
+    ///
+    /// Works for protected apps too: protection limits what RamClean suggests, not what you do.
+    /// Quitting one teaches nothing, since you may well need it again later.
     func quit(key: String, source: String) {
         let apps = Self.runningApps(key)
         guard !apps.isEmpty, !quitting.contains(key), allowed("Quitting apps") else { return }
         let name = Self.name(apps[0])
         let pids = apps.map(\.processIdentifier), front = apps.contains(where: \.isActive)
+        let assessment = assessments.first { $0.group.habitKey == key }
+        var protection: ProtectionReason?
+        if case .protected(let reason) = assessment?.verdict { protection = reason }
+        // Tapping Quit on a notification answers its suggestion, whatever the app has done since.
+        let byChoice = protection != nil && source != "notification" && source != "alert"
         quitting.insert(key)
         Task {
             let unsaved = await Self.anyUnsavedDocuments(pids)
-            if let risk = QuitRisk.reason(unsaved: unsaved, front: front), !confirmQuit(name: name, reason: risk) {
+            if let risk = QuitRisk.reason(unsaved: unsaved, front: front, protection: protection), !confirmQuit(name: name, reason: risk) {
                 quitting.remove(key)
                 lastNotified[key] = Date()
                 return
             }
             let apps = Self.runningApps(key)
             guard !apps.isEmpty else { quitting.remove(key); return }
+            if byChoice {
+                quitByChoice[key] = assessment?.group.memoryBytes ?? 0
+                apps.forEach { $0.terminate() }
+                watchQuit(key: key, name: name, pids: pids)
+                return
+            }
             apps.forEach { $0.terminate() }
 
             let now = Date()
@@ -844,13 +898,24 @@ final class AppModel: ObservableObject {
         Task {
             while true {
                 try? await Task.sleep(for: .seconds(1))
-                guard quitting.contains(key), !Self.runningApps(key).isEmpty else { return }
+                guard quitting.contains(key) else { return }
+                if Self.runningApps(key).isEmpty { finishIfUnannounced(key, name: name); return }
                 let responding = !(await Self.isUnresponsive(pids))
                 if watch.offer(responding: responding, now: Date()) { break }
             }
             quitting.remove(key)
             awaitingForceQuit.insert(key)
             notifier.offerForceQuit(key: key, name: name)
+        }
+    }
+
+    /// macOS doesn't announce menu bar apps quitting, so when the notice hasn't come a few
+    /// seconds after an app exited, do what it would have done.
+    private func finishIfUnannounced(_ key: String, name: String) {
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard Self.runningApps(key).isEmpty, quitting.contains(key) || quitByChoice[key] != nil else { return }
+            exited(key, name: name)
         }
     }
 
@@ -872,6 +937,7 @@ final class AppModel: ObservableObject {
         if let name = apps.first.map(Self.name) {
             habitStore.log(.forceQuit, key: key, name: name, at: Date())
             refreshEvents()
+            finishIfUnannounced(key, name: name)
         }
     }
 

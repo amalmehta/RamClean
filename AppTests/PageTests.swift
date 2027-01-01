@@ -21,7 +21,8 @@ final class PageTests: XCTestCase {
         model = AppModel(directory: dir)
         model.show(SystemSnapshot(totalMemory: 32 << 30, usedMemory: 27 << 30, swapUsed: 2 << 30, pressure: .warning, cpuPercent: 34,
                                   diskTotal: 1000 * gb, diskFree: 40 * gb),
-                   [assessment("Spotify", .deadweight, gb: 2), assessment("Slack", .deadweight, gb: 1), assessment("Xcode", .keep, gb: 6)],
+                   [assessment("Spotify", .deadweight, gb: 2), assessment("Slack", .deadweight, gb: 1), assessment("Xcode", .keep, gb: 6),
+                    assessment("Safari", .protected(.alwaysKeep), gb: 3)],
                    diskFullInDays: 5)
     }
 
@@ -32,14 +33,14 @@ final class PageTests: XCTestCase {
 
     // MARK: Pages
 
-    func testOverview() throws { try main(.overview, shows: ["Memory", "Disk used", "Full in ~5 days", "Spotify", "Xcode", "2 apps look like deadweight", "Quit all 2"]) }
+    func testOverview() throws { try main(.overview, shows: ["Memory", "Disk used", "Full in ~5 days", "Spotify", "Xcode", "2 apps look like deadweight", "Quit all 2", "Preview quit"]) }
     func testThisWeek() throws { try main(.thisWeek, shows: ["Memory freed", "Disk reclaimed", "Learned to quit"]) }
     func testHabits() throws { try main(.habits, shows: ["Avg / day", "Notion"]) }
     /// Its answers used to be pushed out by a busy day of apps opening and closing, leaving it blank.
     func testActivityLog() throws { try main(.activity, shows: ["Show apps opening", "You quit Spotify", "You kept Notion"]) }
     func testModel() throws { try main(.model, shows: ["Your answers", "40", "Right on answers", "Recent answers"]) }
 
-    func testMenuBarPanel() throws { try page("menu-bar", MenuBarView(), shows: ["Spotify", "Slack", "Quit all 2"]) }
+    func testMenuBarPanel() throws { try page("menu-bar", MenuBarView(), shows: ["Spotify", "Slack", "Quit all 2", "Quit any app", "Preview quit"]) }
     func testWhatToQuit() throws { try page("memory", AppRecommendations(panel: .memory), shows: ["Spotify", "Slack"]) }
     func testWhatToClear() throws {
         try page("disk", DiskRecommendations(), shows: ["Grew since", "webapp", "8.38 GB", "Where to win space", "Docker build cache", "npm cache"])
@@ -107,9 +108,13 @@ final class PageTests: XCTestCase {
     }
 
     private func page(_ name: String, _ view: some View, shows words: [String], file: StaticString = #filePath, line: UInt = #line) throws {
-        let text = try read(name, view)
-        let plain = Self.letters(text)
-        for w in words where !plain.contains(Self.letters(w)) { XCTFail("“\(w)” isn't on \(name). It reads: \(text)", file: file, line: line) }
+        let text = try read(name, view, until: { Self.missing(words, in: $0).isEmpty })
+        for w in Self.missing(words, in: text) { XCTFail("“\(w)” isn't on \(name). It reads: \(text)", file: file, line: line) }
+    }
+
+    private static func missing(_ words: [String], in text: String) -> [String] {
+        let plain = letters(text)
+        return words.filter { !plain.contains(letters($0)) }
     }
 
     /// Letters and digits only: the reader isn't exact about spaces and dots.
@@ -127,16 +132,25 @@ final class PageTests: XCTestCase {
         return page.makeImage()
     }
 
-    /// Draws the view in a window that's never shown, and reads the picture.
-    private func read(_ name: String, _ view: some View) throws -> String {
+    /// Draws the view in a window that's never shown, and reads the picture. Looks again for up to
+    /// 30 seconds until `done`: on a busy Mac a page can still be loading at first.
+    private func read(_ name: String, _ view: some View, until done: (String) -> Bool = { _ in true }) throws -> String {
         let host = NSHostingView(rootView: view.environmentObject(model!))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .aqua)
         window.contentView = host
         defer { window.contentView = nil; window.close() }
-        // Time for lists to fill and `.task`s to finish.
-        RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+        let giveUp = Date().addingTimeInterval(30)
+        while true {
+            // Time for lists to fill and `.task`s to finish.
+            RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+            let text = try picture(name, host)
+            if done(text) || Date() > giveUp { return text }
+        }
+    }
+
+    private func picture(_ name: String, _ host: NSView) throws -> String {
         host.layoutSubtreeIfNeeded()
         let size = host.bounds.size
         // Twice the size, whatever the screen, so small text is readable.

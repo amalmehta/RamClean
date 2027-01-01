@@ -54,6 +54,15 @@ public struct ProtectionContext {
 }
 
 public enum ProtectionRules {
+    /// Whether you can quit it from RamClean yourself. Protection only limits what RamClean suggests
+    /// or does on its own, so this covers every app, menu bar ones included. Left out: RamClean (it
+    /// has its own power button), the parts of macOS that run your desktop, and things that aren't apps.
+    public static func canQuit(_ g: AppGroup, selfBundleID: String?) -> Bool {
+        guard g.kind == .app || g.kind == .menuBar, selfBundleID == nil || g.bundleID != selfBundleID else { return false }
+        guard let p = g.bundlePath else { return false }
+        return p.hasPrefix("/System/Library/CoreServices/Applications/") || !systemPathPrefixes.contains(where: p.hasPrefix)
+    }
+
     public static let systemBundleIDs: Set<String> = [
         "com.apple.finder", "com.apple.dock", "com.apple.systemuiserver", "com.apple.controlcenter",
         "com.apple.loginwindow", "com.apple.Spotlight", "com.apple.notificationcenterui",

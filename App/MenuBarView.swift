@@ -10,9 +10,12 @@ struct MenuBarView: View {
         let dead = apps.filter(\.isSuggestable)
         VStack(alignment: .leading, spacing: 12) {
             if let s = model.system {
-                UsageBar(title: "Memory", value: s.memoryUsedFraction,
-                         detail: "\(Format.bytes(s.usedMemory)) of \(Format.bytes(s.totalMemory)) · pressure \(s.pressure.label)",
-                         tint: memoryTint(s))
+                WithLive(live: model.live) { live in
+                    let s = live.over(s)
+                    UsageBar(title: "Memory", value: s.memoryUsedFraction,
+                             detail: "\(Format.bytes(s.usedMemory)) of \(Format.bytes(s.totalMemory)) · pressure \(s.pressure.label)",
+                             tint: memoryTint(s), trend: live.recent.points(\.memory))
+                }
                 // Disk only earns a line here when it needs attention: filling within a week, or near its alert line.
                 let used = (1 - s.diskFreeFraction) * 100
                 if (model.diskFullInDays ?? .infinity) <= 7 || used >= model.prefs.diskAlertUsedPercent - 5 {
@@ -22,6 +25,7 @@ struct MenuBarView: View {
                              tint: .red)
                 }
             }
+            if let freed = model.freed { FreedNote(freed: freed) }
             let swollen = apps.filter { model.grown[$0.group.habitKey] != nil && !model.quitting.contains($0.group.habitKey) }
                 .sorted { model.grown[$0.group.habitKey]!.freed > model.grown[$1.group.habitKey]!.freed }
             if !swollen.isEmpty {
@@ -51,13 +55,18 @@ struct MenuBarView: View {
                     Text(Format.bytes(a.group.memoryBytes)).font(.caption).monospacedDigit()
                     if model.quitting.contains(a.group.habitKey) {
                         QuittingLabel()
-                    } else if a.isSuggestable {
+                    } else if a.canQuit {
                         Button("Quit") { model.quit(key: a.group.habitKey, source: "menu bar") }.controlSize(.small)
                             .accessibilityLabel("Quit \(a.group.name)")
                     }
                 }
+                .livelyRow(leaving: model.quitting.contains(a.group.habitKey))
             }
-            QuitAllButton(dead: dead)
+            HStack {
+                QuitAllButton(dead: dead)
+                Spacer(minLength: 0)
+                QuitAnyAppMenu()
+            }
             Divider()
             if let until = model.pausedUntil, model.notificationsPaused {
                 Button("Resume notifications (paused until \(until.formatted(date: .omitted, time: .shortened)))") { model.resumeNotifications() }
@@ -82,6 +91,7 @@ struct MenuBarView: View {
             .buttonStyle(.borderless)
         }
         .padding(14)
+        .lively(model.freed)
         .frame(width: 340)
     }
 

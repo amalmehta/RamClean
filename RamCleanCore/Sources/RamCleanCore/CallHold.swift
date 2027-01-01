@@ -22,6 +22,9 @@ public struct CallHold: Equatable, Sendable {
         return groups.filter { $0.kind == .app && !recording.isDisjoint(with: $0.pids) }.map(\.name).min()
     }
 
+    /// The menu bar panel's line while questions wait, so the silence has a visible reason.
+    public static func note(_ app: String) -> String { "Holding questions while \(app) uses the microphone" }
+
     /// Whether questions wait now. True from when the microphone comes into use until it's let go,
     /// or until `longest` has passed; after that, not again until it has been let go.
     public mutating func update(micInUse: Bool, now: Date) -> Bool {

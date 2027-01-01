@@ -419,7 +419,7 @@ final class AppModel: ObservableObject {
             let groups = AppGrouper.group(tree, apps: running)
             let now = Date()
             let audio = audioMonitor.pids(now: now)
-            let onCall = CallHold.app(recording: audioMonitor.micPids(), groups: groups) != nil
+            let onCall = CallHold.app(recording: audioMonitor.micPids(), groups: groups)
             // Which apps are mid-build, running an agent, playing sound or keeping the Mac awake:
             // worked out here, once per check, so judging on the main thread only looks it up.
             var found = activeWork.update(groups: groups, tree: tree, assertions: assertions.latest(now: now),
@@ -447,11 +447,12 @@ final class AppModel: ObservableObject {
     }
 
     private func assess(_ snapshot: SystemSnapshot, _ groups: [AppGroup], audio: Set<Int32>, busy: [String: ActiveWorkReason],
-                        onCall: Bool = false) {
+                        onCall: String? = nil) {
         let now = Date()
         // Always updated, so turning the setting on mid-call doesn't restart the two hours.
-        let held = callHold.update(micInUse: onCall, now: now)
-        holdingForCall = prefs.holdQuestionsOnCalls && held
+        let held = callHold.update(micInUse: onCall != nil, now: now)
+        let holder = prefs.holdQuestionsOnCalls && held ? onCall : nil
+        if holder != heldForCall { heldForCall = holder } // only on a change, so the panel isn't redrawn each check
         creditForeground(now: now)
         let averages = cpuHistory.record(groups, now: now)
         let assessor = Assessor(prefs: prefs, frontmostKey: frontmost?.key, selfBundleID: Bundle.main.bundleIdentifier,
@@ -1142,7 +1143,9 @@ final class AppModel: ObservableObject {
     var stuckWatch = StuckWatch()
     /// Questions wait while a Dock app is using the microphone (see `CallHold`).
     var callHold = CallHold()
-    var holdingForCall = false
+    /// The app whose microphone use is holding questions now, for the menu bar panel to name.
+    @Published var heldForCall: String?
+    var holdingForCall: Bool { heldForCall != nil }
     var stuckChecking = false
 
     private nonisolated static let axTimeout: Float = 0.25

@@ -120,10 +120,12 @@ final class AppModel: ObservableObject {
     private static let lastForecastKey = "RamCleanLastDiskForecastAlert"
     /// Reading every process, the system numbers and Core Audio takes 50–150 ms per check
     /// (nearly a second the first time), so it happens here rather than on the main thread.
-    /// Background priority: it's work you never wait on, so macOS may run it on efficiency
-    /// cores (Apple silicon) and behind anything you're doing. A check that's still running
-    /// when the next is due is skipped, so a busy Mac only makes checks later, never pile up.
-    private let samplingQueue = DispatchQueue(label: "com.amalmehta.RamClean.sampling", qos: .background)
+    /// A check that's still running when the next is due is skipped, so a busy Mac only makes
+    /// checks later, never pile up.
+    /// Utility, not background: on a Mac with every core busy, macOS gives background work almost
+    /// no time, so a check took minutes and no alert went out exactly when one was due
+    /// (2026-12-31, under 7 builds). A check is short, so the higher priority costs little.
+    private let samplingQueue = DispatchQueue(label: "com.amalmehta.RamClean.sampling", qos: .utility)
     private var sampling = false
     /// Read on `samplingQueue`: audio changes are pushed to us, sleep assertions read once a minute.
     private let audio = AudioMonitor(), assertions = AssertionCache()

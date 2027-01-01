@@ -18,12 +18,28 @@ final class AlwaysOpen: ObservableObject {
 
     /// Set by Quit in RamClean's own menus, the one way to close it that lasts.
     private var quittingOnPurpose = false
+    private var asking = false
 
     private init() { status = service.status }
 
     var isOn: Bool { status == .enabled || status == .requiresApproval }
 
+    /// Asks macOS again, off the main thread: the answer comes from another process and can be
+    /// slow. One question at a time.
     func refresh() {
+        guard !asking else { return }
+        asking = true
+        Task.detached(priority: .utility) {
+            let now = SMAppService.agent(plistName: "\(Self.label).plist").status
+            await MainActor.run {
+                self.asking = false
+                if now != self.status { self.status = now }
+            }
+        }
+    }
+
+    /// For right after turning it on or off, where the next line needs the answer.
+    private func refreshNow() {
         let now = service.status
         if now != status { status = now }
     }
@@ -62,7 +78,7 @@ final class AlwaysOpen: ObservableObject {
                 problem = "Couldn't turn off Always open: \(error.localizedDescription)"
             }
         }
-        refresh()
+        refreshNow()
     }
 
     private func register() async {
@@ -79,7 +95,7 @@ final class AlwaysOpen: ObservableObject {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
-        refresh()
+        refreshNow()
         if isOn {
             UserDefaults.standard.set(Self.thisCopy, forKey: Self.registeredKey)
             if status == .enabled { kickstart() }

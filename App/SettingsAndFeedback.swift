@@ -25,10 +25,13 @@ struct SettingsView: View {
 private struct GeneralSettings: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var updater = Updater.shared
-    /// Re-checked every second, so the row flips to "On" as soon as you grant access.
+    /// Re-checked every second while Settings is showing, so the row flips to "On" as soon as you
+    /// grant access.
     @State private var trusted = AXIsProcessTrusted()
     @ObservedObject private var alwaysOpen = AlwaysOpen.shared
     private let recheck = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    /// The timer outlives a closed Settings window, so each tick asks whether it is on screen.
+    @State private var window = WindowProbe.Box()
 
     var body: some View {
         Form {
@@ -98,11 +101,32 @@ private struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
+        .background(WindowProbe(box: window))
         .onReceive(recheck) { _ in
-            trusted = AXIsProcessTrusted()
+            guard window.isShowing else { return }
+            let now = AXIsProcessTrusted()
+            if now != trusted { trusted = now }
             alwaysOpen.refresh()
         }
     }
+}
+
+/// Tells a view whether the window it sits in is on screen.
+private struct WindowProbe: NSViewRepresentable {
+    final class Box {
+        weak var view: NSView?
+        var isShowing: Bool { view?.window?.isVisible == true }
+    }
+
+    let box: Box
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        box.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) { box.view = view }
 }
 
 private struct ThresholdSettings: View {

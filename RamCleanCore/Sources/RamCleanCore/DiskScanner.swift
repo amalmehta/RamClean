@@ -677,23 +677,29 @@ public struct DiskScanner {
     /// Apps in /Applications not opened in `staleDays` (`lastOpened`). Apple apps, running apps,
     /// protected apps and apps with no record are left alone.
     func unusedApps(isCancelled: () -> Bool) -> [DiskItem] {
-        var out: [DiskItem] = []
         let running = Set(runningAppPaths.map(Self.realPath))
-        for folder in appFolders {
-            let apps = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+        let apps = appFolders.flatMap { folder in
+            ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
                 .filter { $0.pathExtension == "app" }
-            for app in apps where !isCancelled() {
-                guard !running.contains(Self.realPath(app.path)),
-                      let bundle = Bundle(url: app), let id = bundle.bundleIdentifier, !id.hasPrefix("com.apple."), !isKept(id),
-                      let used = lastOpened(app, bundle, id: id), let days = daysSince(used.date), days >= staleDays else { continue }
-                let ago = HumanFormat.duration(minutes: days * 1440)
-                out.append(DiskItem(name: app.deletingPathExtension().lastPathComponent, path: app.path, bytes: nil, kind: .unusedApp,
-                                    reason: (used.seen ? "Not opened in \(ago)" : "RamClean hasn't seen it open in the \(ago) it has been watching")
-                                        + ". Uninstall it by moving it to the Trash",
-                                    caution: "RamClean asks whether its data in ~/Library should go too; reinstall from the developer or the App Store if you need it again",
-                                    lastOpened: used.seen ? used.date : nil))
-            }
         }
+        // Each app costs a read of its Info.plist and a question to Spotlight, so they're checked
+        // side by side (92 apps: 0.1-0.6 s one at a time, 0.05 s together, 2026-12-31).
+        var found = [DiskItem?](repeating: nil, count: apps.count)
+        let lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: apps.count) { i in
+            let app = apps[i]
+            guard !isCancelled(), !running.contains(Self.realPath(app.path)),
+                  let bundle = Bundle(url: app), let id = bundle.bundleIdentifier, !id.hasPrefix("com.apple."), !isKept(id),
+                  let used = lastOpened(app, bundle, id: id), let days = daysSince(used.date), days >= staleDays else { return }
+            let ago = HumanFormat.duration(minutes: days * 1440)
+            let item = DiskItem(name: app.deletingPathExtension().lastPathComponent, path: app.path, bytes: nil, kind: .unusedApp,
+                                reason: (used.seen ? "Not opened in \(ago)" : "RamClean hasn't seen it open in the \(ago) it has been watching")
+                                    + ". Uninstall it by moving it to the Trash",
+                                caution: "RamClean asks whether its data in ~/Library should go too; reinstall from the developer or the App Store if you need it again",
+                                lastOpened: used.seen ? used.date : nil)
+            lock.lock(); found[i] = item; lock.unlock()
+        }
+        var out = found.compactMap { $0 }
         let sizes = sizes(out.map { URL(fileURLWithPath: $0.path) }, isCancelled: isCancelled)
         for i in out.indices { out[i].bytes = sizes[i] }
         return out.filter { ($0.bytes ?? 0) >= minAppBytes }.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) }

@@ -168,18 +168,22 @@ public enum AlertRecommender {
     }
 
     /// `builds` are the builds working now; over `buildLimit` of them, that's what the alert says.
-    public static func cpu(_ s: SystemSnapshot, _ list: [Assessment], builds: [BuildJob], buildLimit: Int) -> AlertContent {
-        tooManyBuilds(s, builds, limit: buildLimit) ?? cpu(s, list)
+    public static func cpu(_ s: SystemSnapshot, _ list: [Assessment], builds: [BuildJob], buildLimit: Int,
+                           eased: Set<String> = []) -> AlertContent {
+        tooManyBuilds(s, builds, limit: buildLimit) ?? cpu(s, list, eased: eased)
     }
 
-    public static func cpu(_ s: SystemSnapshot, _ list: [Assessment]) -> AlertContent {
+    /// `eased` are the apps already slowed (see `Ease`): they're behind everything else, so
+    /// quitting one wouldn't cool things down and it isn't offered.
+    public static func cpu(_ s: SystemSnapshot, _ list: [Assessment], eased: Set<String> = []) -> AlertContent {
         let title = "CPU is at \(pct(s.cpuPercent))"
-        let picks = Array(quittable(list, by: { $0.cpuAverage }, minimum: 10).prefix(2))
+        let picks = Array(quittable(list.filter { !eased.contains($0.group.habitKey) }, by: { $0.cpuAverage }, minimum: 10).prefix(2))
         if picks.isEmpty {
             var body = "Nothing idle is using much CPU."
             if let busy = list.max(by: { $0.cpuAverage < $1.cpuAverage }), busy.cpuAverage >= 5 {
                 var reason = ""
                 if case .protected(let r) = busy.verdict { reason = ", \(r.text.lowercased())" }
+                else if eased.contains(busy.group.habitKey) { reason = ", already eased" }
                 body = "Busiest: \(busy.group.name) (\(pct(busy.cpuAverage)) CPU\(reason)). Nothing idle is worth quitting."
             }
             return AlertContent(resource: .cpu, title: title, body: body, action: nil)

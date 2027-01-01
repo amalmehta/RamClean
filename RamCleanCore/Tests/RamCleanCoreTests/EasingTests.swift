@@ -157,6 +157,19 @@ final class EasingTests: XCTestCase {
         XCTAssertTrue(none.update(mild, prefs: on, loadPerCore: 3, saving: true, now: now).isEmpty, "overload still wins")
     }
 
+    func testTheCPUAlertDoesntOfferToQuitAnEasedApp() {
+        let s = SystemSnapshot(totalMemory: 1000, usedMemory: 500, pressure: .normal)
+        let list = [app("Forge", cpu: 120), app("Slack", cpu: 40)]
+        XCTAssertEqual(AlertRecommender.cpu(s, list).action?.target, "Forge")
+        let one = AlertRecommender.cpu(s, list, eased: ["Forge"])
+        XCTAssertEqual(one.action?.target, "Slack")
+        XCTAssertFalse(one.body.contains("Forge"))
+        let none = AlertRecommender.cpu(s, list, eased: ["Forge", "Slack"])
+        XCTAssertNil(none.action)
+        XCTAssertTrue(none.body.contains("Forge") && none.body.contains("already eased"), none.body)
+        XCTAssertEqual(AlertRecommender.cpu(s, list, builds: [], buildLimit: 3, eased: ["Forge"]), one)
+    }
+
     func testSavingReadsThePowerStateWithoutCrashing() {
         _ = Ease.saving()
     }

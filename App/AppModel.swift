@@ -813,7 +813,7 @@ final class AppModel: ObservableObject {
             case .cpu:
                 // Folders are read only now, for the few builds the alert names.
                 sendAlert(AlertRecommender.cpu(s, list, builds: BuildLoad.withDetails(builds),
-                                               buildLimit: Int(prefs.maxBuildsAtOnce)))
+                                               buildLimit: Int(prefs.maxBuildsAtOnce), eased: easeLedger.keys))
             case .disk:
                 switch DiskAlertSource.choose(scannedAt: diskReport?.scannedAt, scanning: diskScanStep != nil, now: now) {
                 case .current: sendAlert(AlertRecommender.disk(s, diskReport, growth: diskGrowth))

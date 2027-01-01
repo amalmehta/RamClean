@@ -39,14 +39,16 @@ public struct DiskItem: Identifiable, Equatable, Sendable, Codable {
     /// The tool's own command that frees this space, full executable path first
     /// (e.g. `xcrun simctl delete unavailable`). Run instead of moving anything to the Trash.
     public var cleanupCommand: [String]?
-    public var id: String { path }
+    /// Tells apart items inside the same file (Docker's disk image).
+    public var part: String?
+    public var id: String { part.map { "\(path)#\($0)" } ?? path }
 
     public init(name: String, path: String, bytes: Int64?, kind: Kind, reason: String, caution: String? = nil,
                 canTrash: Bool = true, lastOpened: Date? = nil, suggestMove: Bool = false,
-                lastModified: Date? = nil, cleanupCommand: [String]? = nil) {
+                lastModified: Date? = nil, cleanupCommand: [String]? = nil, part: String? = nil) {
         self.name = name; self.path = path; self.bytes = bytes; self.kind = kind; self.reason = reason
         self.caution = caution; self.canTrash = canTrash; self.lastOpened = lastOpened; self.suggestMove = suggestMove
-        self.lastModified = lastModified; self.cleanupCommand = cleanupCommand
+        self.lastModified = lastModified; self.cleanupCommand = cleanupCommand; self.part = part
     }
 
     /// The cleanup command as you'd type it: "brew cleanup --prune=all".
@@ -171,6 +173,10 @@ public struct DiskScanner {
     public var runningAppPaths: Set<String> = []
     /// When an app was last opened (Spotlight's record); replaceable for tests.
     public var appLastUsed: (URL) -> Date? = DiskScanner.spotlightLastUsed
+    /// RamClean's own record of when apps were open, for those Spotlight has no date for.
+    public var appRecord: AppRecord?
+    /// What Docker could give back, given its command-line tool; replaceable for tests.
+    public var dockerUsage: (String) -> DockerSpace.Usage? = DockerSpace.ask
     /// Ask Spotlight for large files and code projects instead of walking the home folder
     /// (seconds instead of many minutes). Falls back to walking if Spotlight can't answer.
     public var useSpotlight = true
@@ -243,7 +249,7 @@ public struct DiskScanner {
         Known(path: ".gradle/caches", name: "Gradle cache", reason: "Downloaded again when needed"),
         Known(path: ".cargo/registry", name: "Cargo registry cache", reason: "Downloaded again when needed"),
         Known(path: "Library/Containers/com.docker.docker/Data/vms", name: "Docker disk image",
-              reason: "Docker's images, containers and build cache. Free space inside it with: docker system prune -a (removes everything not in use), or Docker Desktop › Troubleshoot › Clean / Purge data. Lower its size limit under Settings › Resources",
+              reason: "Docker's images, containers, volumes and build cache. While Docker is running, what it can give back is listed separately after a Rescan. Lower its size limit in Docker Desktop under Settings › Resources",
               caution: "Deleting the file itself erases every container, image and volume", canTrash: false),
     ]
 
@@ -277,6 +283,7 @@ public struct DiskScanner {
                 queue.async(group: group) {
                     add("simulators", self.unavailableSimulatorItem(isCancelled: isCancelled).map { [$0] } ?? [], report: progress)
                 }
+                queue.async(group: group) { add("Docker", self.dockerItems(), report: progress) }
                 queue.async(group: group) {
                     // One pass (Spotlight, or a walk of the home folder) finds large files, projects and node_modules.
                     progress("large files and projects", [])
@@ -335,6 +342,12 @@ public struct DiskScanner {
             claimed.append(c.url.path)
         }
         return (items, claimed)
+    }
+
+    func dockerItems() -> [DiskItem] {
+        let image = home.appendingPathComponent("Library/Containers/com.docker.docker/Data/vms")
+        guard exists(image), let docker = toolPath("docker"), let usage = dockerUsage(docker) else { return [] }
+        return DockerSpace.items(usage, docker: docker, path: image.path, minimum: minCacheBytes)
     }
 
     func trashItem() -> DiskItem? {
@@ -643,8 +656,26 @@ public struct DiskScanner {
             .sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
     }
 
-    /// Apps in /Applications not opened in `staleDays`, by Spotlight's record. Apple apps,
-    /// running apps, protected apps and apps with no record are left alone.
+    /// When an app was last opened, by Spotlight's record or RamClean's own, whichever is later.
+    /// `seen` is false when neither saw it open and the date is only how far back RamClean can tell.
+    func lastOpened(_ app: URL, _ bundle: Bundle, id: String) -> (date: Date, seen: Bool)? {
+        let spotlight = appLastUsed(app)
+        func flag(_ key: String) -> Bool {
+            let v = bundle.object(forInfoDictionaryKey: key)
+            return (v as? Bool) ?? ((v as? String).map { ["1", "yes", "true"].contains($0.lowercased()) } ?? false)
+        }
+        guard let own = appRecord?.lastOpened(id, runsInBackground: flag("LSUIElement") || flag("LSBackgroundOnly")) else {
+            return spotlight.map { ($0, true) }
+        }
+        if let spotlight { return (own.seen ? max(spotlight, own.date) : spotlight, true) }
+        if own.seen { return own }
+        // Installed since RamClean started watching: that long, at most.
+        let v = try? app.resourceValues(forKeys: [.addedToDirectoryDateKey, .creationDateKey])
+        return ([own.date, v?.addedToDirectoryDate, v?.creationDate].compactMap { $0 }.max()!, false)
+    }
+
+    /// Apps in /Applications not opened in `staleDays` (`lastOpened`). Apple apps, running apps,
+    /// protected apps and apps with no record are left alone.
     func unusedApps(isCancelled: () -> Bool) -> [DiskItem] {
         let running = Set(runningAppPaths.map(Self.realPath))
         let apps = appFolders.flatMap { folder in
@@ -658,12 +689,14 @@ public struct DiskScanner {
         DispatchQueue.concurrentPerform(iterations: apps.count) { i in
             let app = apps[i]
             guard !isCancelled(), !running.contains(Self.realPath(app.path)),
-                  let id = Bundle(url: app)?.bundleIdentifier, !id.hasPrefix("com.apple."), !isKept(id),
-                  let used = appLastUsed(app), let days = daysSince(used), days >= staleDays else { return }
+                  let bundle = Bundle(url: app), let id = bundle.bundleIdentifier, !id.hasPrefix("com.apple."), !isKept(id),
+                  let used = lastOpened(app, bundle, id: id), let days = daysSince(used.date), days >= staleDays else { return }
+            let ago = HumanFormat.duration(minutes: days * 1440)
             let item = DiskItem(name: app.deletingPathExtension().lastPathComponent, path: app.path, bytes: nil, kind: .unusedApp,
-                                reason: "Not opened in \(HumanFormat.duration(minutes: days * 1440)). Uninstall it by moving it to the Trash",
+                                reason: (used.seen ? "Not opened in \(ago)" : "RamClean hasn't seen it open in the \(ago) it has been watching")
+                                    + ". Uninstall it by moving it to the Trash",
                                 caution: "RamClean asks whether its data in ~/Library should go too; reinstall from the developer or the App Store if you need it again",
-                                lastOpened: used)
+                                lastOpened: used.seen ? used.date : nil)
             lock.lock(); found[i] = item; lock.unlock()
         }
         var out = found.compactMap { $0 }

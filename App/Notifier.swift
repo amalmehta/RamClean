@@ -9,6 +9,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         case relaunch = "RELAUNCH"
         case alertFix = "ALERT_FIX", alertShow = "ALERT_SHOW", alertSnooze = "ALERT_SNOOZE"
         case autoCleanUndo = "AUTO_CLEAN_UNDO", autoCleanReview = "AUTO_CLEAN_REVIEW"
+        case buildsResume = "BUILDS_RESUME"
     }
 
     private static let suggestionCategory = "SUGGESTION"
@@ -16,6 +17,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     private static let quitDoneCategory = "QUIT_DONE"
     private static let infoCategory = "INFO"
     private static let autoCleanCategory = "AUTO_CLEAN"
+    private static let buildsPausedCategory = "BUILDS_PAUSED"
+    private static let buildsPausedKey = "builds-paused"
     static let autoCleanKey = "auto-clean"
     private static func fixCategory(_ r: Resource) -> String { "ALERT_WITH_FIX_\(r.rawValue.uppercased())" }
     private static let alertCategory = "ALERT"
@@ -74,6 +77,9 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 UNNotificationAction(identifier: Action.autoCleanUndo.rawValue, title: "Undo", options: []),
                 UNNotificationAction(identifier: Action.autoCleanReview.rawValue, title: "Review", options: [.foreground]),
             ], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Self.buildsPausedCategory, actions: [
+                UNNotificationAction(identifier: Action.buildsResume.rawValue, title: "Resume now", options: []),
+            ], intentIdentifiers: []),
             UNNotificationCategory(identifier: Self.alertCategory, actions: [show, snooze], intentIdentifiers: []),
         ]
         let fixes = fixTitles.map { resource, title in
@@ -125,6 +131,15 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         send(id: Self.autoCleanKey, title: text.title, body: text.body, category: Self.autoCleanCategory,
              key: Self.autoCleanKey, art: .quitDone)
     }
+
+    /// Builds were just paused; Resume now starts them all again.
+    func buildsPaused(_ text: (title: String, body: String)) {
+        send(id: Self.buildsPausedKey, title: text.title, body: text.body, category: Self.buildsPausedCategory,
+             key: Self.buildsPausedKey, art: .cpu)
+    }
+
+    /// Nothing is paused any more, so the notice's Resume button has nothing to do.
+    func withdrawBuildsPaused() { withdraw([Self.buildsPausedKey]) }
 
     static let weeklyKey = "weekly"
 

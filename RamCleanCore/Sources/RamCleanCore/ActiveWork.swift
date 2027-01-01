@@ -5,6 +5,8 @@ import IOKit.pwr_mgt
 public enum ActiveWorkReason: Equatable, Sendable {
     /// A compiler, bundler or build driver in its process tree has been working.
     case building(tool: String)
+    /// A build in its process tree is one RamClean paused: using no CPU, but not finished.
+    case buildPaused
     /// Claude Code inside it is running commands or tools.
     case agentRunning
     case playingAudio
@@ -14,6 +16,7 @@ public enum ActiveWorkReason: Equatable, Sendable {
     public var text: String {
         switch self {
         case .building(let tool): return "Building (\(tool))"
+        case .buildPaused: return "Build paused by RamClean"
         case .agentRunning: return "Claude Code is running tasks"
         case .playingAudio: return "Playing audio"
         case .preventingSleep: return "Keeping the Mac awake"
@@ -24,6 +27,7 @@ public enum ActiveWorkReason: Equatable, Sendable {
     public var detail: String {
         switch self {
         case .building(let tool): return "\(tool) is working in its process tree."
+        case .buildPaused: return "RamClean paused a build here because too many were running together. It starts again as the others finish."
         case .agentRunning: return "A Claude Code session inside it has busy child processes."
         case .playingAudio: return "It's sending sound to an output device."
         case .preventingSleep(let name): return name.isEmpty ? "It's stopping the Mac from sleeping." : "It's stopping the Mac from sleeping (\(name))."
@@ -175,6 +179,8 @@ public final class AssertionCache: @unchecked Sendable {
     private var cached: (list: [PowerAssertion], at: Date)?
     private let interval: TimeInterval
     private let source: () -> [PowerAssertion]
+    private var refreshing = false
+    private let queue = DispatchQueue(label: "RamClean.assertions", qos: .utility)
 
     public init(interval: TimeInterval = 60, source: @escaping () -> [PowerAssertion] = PowerAssertions.read) {
         self.interval = interval; self.source = source
@@ -189,7 +195,29 @@ public final class AssertionCache: @unchecked Sendable {
         return list
     }
 
-    public func invalidate() { lock.lock(); cached = nil; lock.unlock() }
+    /// The list as last read, without waiting: when it's due, a fresh read starts on another
+    /// queue and a later call gets it. Empty until the first read comes back.
+    ///
+    /// Why: on a Mac working flat out the power manager can take minutes to answer, and a check
+    /// that waited for it checked nothing else meanwhile (2026-12-31). A list that's a little old
+    /// is safe for the reasons above; `read(now:)` is for callers that must have a fresh one.
+    public func latest(now: Date) -> [PowerAssertion] {
+        lock.lock(); defer { lock.unlock() }
+        if let c = cached, case let age = now.timeIntervalSince(c.at), age >= 0, age < interval - 1 { return c.list }
+        if !refreshing {
+            refreshing = true
+            queue.async { [self] in
+                let list = source()
+                lock.lock(); cached = (list, now); refreshing = false; lock.unlock()
+            }
+        }
+        return cached?.list ?? []
+    }
+
+    /// The next read asks again. The old list is kept for `latest` until the new one arrives.
+    public func invalidate() {
+        lock.lock(); if let c = cached { cached = (c.list, .distantPast) }; lock.unlock()
+    }
 }
 
 /// A fresh look at one app, just before acting on it without being asked.

@@ -79,8 +79,8 @@ struct RecommendationRow: View {
                         .accessibilityLabel("Force Quit \(g.name)")
                 } else if model.quitting.contains(key) {
                     QuittingLabel()
-                } else if case .protected = assessment.verdict {
-                    if let growth = model.grown[key] { RestartButton(name: g.name, key: key, growth: growth) }
+                } else if assessment.isProtected {
+                    ProtectedActions(assessment: assessment, source: "recommendations")
                 } else {
                     HStack(spacing: 6) {
                         Button("Quit") { model.quit(key: key, source: "recommendations") }.controlSize(.small)
@@ -127,6 +127,7 @@ struct DiskRecommendations: View {
                 ScrollView {
                     // Lazy: only the rows on screen are built, not all ~200.
                     LazyVStack(alignment: .leading, spacing: 0) {
+                        if let growth = model.diskGrowth, onlyKind == nil { GrowthSummary(growth: growth) }
                         SpaceSummary(overview: overview, only: $onlyKind) { row($0) }
                         ForEach(DiskItem.Kind.allCases.filter { onlyKind == nil || $0 == onlyKind }, id: \.self) { kind in
                             let items = overview.byKind[kind] ?? []
@@ -294,7 +295,7 @@ struct DiskRecommendations: View {
     }
 
     private func row(_ item: DiskItem) -> DiskRow {
-        DiskRow(item: item, moving: model.movingPaths.contains(item.path), cleaning: model.cleaningPaths.contains(item.path),
+        DiskRow(item: item, moving: model.movingPaths.contains(item.path), cleaning: model.cleaningPaths.contains(item.id),
                 trashing: model.trashingPaths.contains(item.path),
                 selected: item.canTrash ? Binding(get: { selected.contains(item.path) },
                                                   set: { if $0 { selected.insert(item.path) } else { selected.remove(item.path) } }) : nil,
@@ -340,6 +341,37 @@ struct DiskRecommendations: View {
             }
         }
         .padding(14)
+    }
+}
+
+/// The folders that have grown most lately: the answer to "where did my space go?".
+struct GrowthSummary: View {
+    var growth: DiskGrowth
+
+    var body: some View {
+        if !growth.items.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Grew since \(growth.since.formatted(.relative(presentation: .named)))").font(.callout.weight(.semibold))
+                ForEach(growth.items.prefix(5)) { item in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("+\(Format.bytes(UInt64(item.bytes)))").monospacedDigit().foregroundStyle(.red)
+                            .frame(width: 76, alignment: .trailing)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.name).lineLimit(1).truncationMode(.middle)
+                            Text(item.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                                .font(.caption2).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+                        }
+                        Spacer(minLength: 8)
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)]) }
+                            .controlSize(.small).buttonStyle(.link)
+                            .accessibilityLabel("Show \(item.name) in Finder")
+                    }
+                    .font(.callout)
+                }
+            }
+            .padding(14)
+            Divider()
+        }
     }
 }
 

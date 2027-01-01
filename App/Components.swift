@@ -2,6 +2,22 @@ import AppKit
 import RamCleanCore
 import SwiftUI
 
+/// Quits every app that looks like deadweight, after one confirmation. Shown for two or more.
+struct QuitAllButton: View {
+    @EnvironmentObject var model: AppModel
+    var dead: [Assessment]
+
+    var body: some View {
+        let waiting = dead.filter { !model.quitting.contains($0.group.habitKey) }
+        if waiting.count >= 2 {
+            let total = waiting.reduce(UInt64(0)) { $0 + $1.group.memoryBytes }
+            Button("Quit all \(waiting.count) · frees about \(Format.bytes(total))") { model.quitAll(waiting) }
+                .controlSize(.small)
+                .help("Quits every app RamClean thinks is deadweight, after asking once")
+        }
+    }
+}
+
 struct UsageBar: View {
     var title: String
     var value: Double // 0…1
@@ -11,6 +27,8 @@ struct UsageBar: View {
     var hint: String? = nil
     /// A warning on its own line under the detail (e.g. "Full in ~3 days at this rate"), in the bar's tint.
     var note: String? = nil
+    /// The last few minutes, drawn softly behind.
+    var trend: [RecentReadings.Point] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -18,6 +36,7 @@ struct UsageBar: View {
                 Text(title).font(.headline)
                 Spacer()
                 Text("\(Int((value * 100).rounded()))%").font(.title2.weight(.semibold)).monospacedDigit()
+                    .contentTransition(.numericText(value: value))
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
@@ -26,7 +45,7 @@ struct UsageBar: View {
                 }
             }
             .frame(height: 8)
-            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
             if let note {
                 Text(note).font(.caption.weight(.medium)).foregroundStyle(tint).lineLimit(1)
             }
@@ -36,7 +55,9 @@ struct UsageBar: View {
             }
         }
         .padding(14)
+        .background { TrendGraph(points: trend, tint: tint).clipShape(RoundedRectangle(cornerRadius: 12)) }
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
+        .lively(value)
     }
 }
 
@@ -113,6 +134,7 @@ struct BusyBadge: View {
     static func symbol(_ work: ActiveWorkReason) -> String {
         switch work {
         case .building: return "hammer.fill"
+        case .buildPaused: return "pause.circle.fill"
         case .agentRunning: return "terminal.fill"
         case .playingAudio: return "speaker.wave.2.fill"
         case .preventingSleep: return "cup.and.saucer.fill"
@@ -125,6 +147,62 @@ extension Assessment {
     var activeWork: ActiveWorkReason? {
         if case .protected(.busy(let work)) = verdict { return work }
         return nil
+    }
+}
+
+extension Assessment {
+    /// Whether to offer Quit: every app but RamClean and the parts of macOS that run your desktop.
+    var canQuit: Bool { ProtectionRules.canQuit(group, selfBundleID: Bundle.main.bundleIdentifier) }
+
+    var isProtected: Bool {
+        if case .protected = verdict { return true }
+        return false
+    }
+}
+
+/// What you can do with a protected app: quit it anyway, or restart it if it has swelled.
+struct ProtectedActions: View {
+    @EnvironmentObject var model: AppModel
+    var assessment: Assessment
+    var source: String
+
+    var body: some View {
+        let g = assessment.group
+        HStack(spacing: 6) {
+            if let growth = model.grown[g.habitKey] { RestartButton(name: g.name, key: g.habitKey, growth: growth) }
+            if assessment.canQuit {
+                Button("Quit") { model.quit(key: g.habitKey, source: source) }.controlSize(.small)
+                    .accessibilityLabel("Quit \(g.name)")
+                    .help("Quit \(g.name). RamClean won't suggest it, but it's your call. Teaches it nothing.")
+            }
+        }
+    }
+}
+
+/// Every app you can quit, biggest first, whatever RamClean thinks of it.
+struct QuitAnyAppMenu: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        let apps = model.assessments.filter { $0.canQuit && !model.quitting.contains($0.group.habitKey) }
+            .sorted { $0.group.memoryBytes > $1.group.memoryBytes }
+        Menu("Quit any app") {
+            section("Apps", apps.filter { $0.group.kind == .app })
+            section("Menu bar and background apps", apps.filter { $0.group.kind == .menuBar })
+        }
+        .controlSize(.small).fixedSize()
+        .disabled(apps.isEmpty)
+        .help("Quit any app that's open, biggest first. It's asked to close normally, so it can offer to save.")
+    }
+
+    @ViewBuilder private func section(_ title: String, _ apps: [Assessment]) -> some View {
+        if !apps.isEmpty {
+            Section(title) {
+                ForEach(apps) { a in
+                    Button("\(a.group.name) · \(Format.bytes(a.group.memoryBytes))") { model.quit(key: a.group.habitKey, source: "menu bar") }
+                }
+            }
+        }
     }
 }
 

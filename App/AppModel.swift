@@ -9,7 +9,8 @@ import SystemConfiguration
 /// scores apps, sends suggestions and carries out your answers.
 @MainActor
 final class AppModel: ObservableObject {
-    static let shared = AppModel()
+    static let shared = AppModel(directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("RamClean", isDirectory: true))
 
     // Not `private` where App/AppModel+*.swift use it; views only read.
 
@@ -19,11 +20,18 @@ final class AppModel: ObservableObject {
     private(set) var assessments: [Assessment] = [] { willSet { uiWillChange() } }
     /// The menu bar item, always on screen, so it watches only what it shows.
     let menuBar = MenuBarStatus()
+    /// Memory and CPU every 2 seconds while there's something on screen to show them.
+    let live = LiveReadings()
+    /// What just quit and the memory it gave back, for a few seconds.
+    @Published private(set) var freed: Freed?
+    private var freedClears: Task<Void, Never>?
     @Published private(set) var modelStatus = ModelStatus()
     @Published private(set) var events: [HabitEvent] = []
     @Published private(set) var awaitingForceQuit: Set<String> = []
     /// Apps asked to quit that haven't exited yet, so their Quit button can show progress.
     @Published private(set) var quitting: Set<String> = []
+    /// Protected apps you chose to quit, with the memory each was using, until they exit.
+    private var quitByChoice: [String: UInt64] = [:]
     /// Apps whose memory has swelled since they started, by key: restarting frees the growth.
     private(set) var grown: [String: MemoryGrowth.Growth] = [:] { willSet { if newValue != grown { uiWillChange() } } }
     /// Days until the disk reaches its alert line at the current rate, when it's shrinking.
@@ -56,6 +64,13 @@ final class AppModel: ObservableObject {
     /// Totals, per-section lists and lookups for `diskReport`, worked out once per change.
     @Published private(set) var diskOverview: DiskReport.Overview?
     @Published var diskScanStep: String?
+    /// What has been filling the disk, from the last two measurements of its folders.
+    @Published var diskGrowth: DiskGrowth?
+    var folderSizes: FolderSizeLog
+    var measuringFolders = false
+    /// When menu bar and background apps last ran, for telling unused apps apart.
+    private(set) var backgroundApps: BackgroundAppLog
+    private var lastForgot: Date?
     /// Items being moved to the Trash right now.
     @Published var trashingPaths: Set<String> = []
     /// The last batch moved to the Trash and where each one ended up, so it can be put back.
@@ -106,6 +121,12 @@ final class AppModel: ObservableObject {
     private let systemSampler = SystemSampler()
     /// Lives on `samplingQueue` with the samplers.
     private let activeWork = ActiveWorkTracker()
+    /// The builds working in the last check, for the "too many builds at once" alert.
+    private var builds: [BuildJob] = []
+    /// Builds RamClean has paused and owes a restart; saved so a crash can't leave them stopped.
+    @Published private(set) var pausedBuilds: [PausedBuild] = []
+    private let buildPauser = BuildPauser()
+    private var pausedBuildsURL: URL { dataDirectory.appendingPathComponent("paused-builds.json") }
     private var cpuHistory = CPUHistory()
     private var memoryGrowth = MemoryGrowth()
     private var diskHistory: DiskHistory
@@ -115,10 +136,12 @@ final class AppModel: ObservableObject {
     private static let lastForecastKey = "RamCleanLastDiskForecastAlert"
     /// Reading every process, the system numbers and Core Audio takes 50–150 ms per check
     /// (nearly a second the first time), so it happens here rather than on the main thread.
-    /// Background priority: it's work you never wait on, so macOS may run it on efficiency
-    /// cores (Apple silicon) and behind anything you're doing. A check that's still running
-    /// when the next is due is skipped, so a busy Mac only makes checks later, never pile up.
-    private let samplingQueue = DispatchQueue(label: "com.amalmehta.RamClean.sampling", qos: .background)
+    /// A check that's still running when the next is due is skipped, so a busy Mac only makes
+    /// checks later, never pile up.
+    /// Utility, not background: on a Mac with every core busy, macOS gives background work almost
+    /// no time, so a check took minutes and no alert went out exactly when one was due
+    /// (2026-12-31, under 7 builds). A check is short, so the higher priority costs little.
+    private let samplingQueue = DispatchQueue(label: "com.amalmehta.RamClean.sampling", qos: .utility)
     private var sampling = false
     /// Read on `samplingQueue`: audio changes are pushed to us, sleep assertions read once a minute.
     private let audio = AudioMonitor(), assertions = AssertionCache()
@@ -153,9 +176,9 @@ final class AppModel: ObservableObject {
     var checkingLicence = false
     var lastLicenceAlert = Date.distantPast
 
-    private init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        dataDirectory = base.appendingPathComponent("RamClean", isDirectory: true)
+    /// The app uses `shared`; tests make their own with a temporary folder.
+    init(directory: URL) {
+        dataDirectory = directory
         habitStore = HabitStore(directory: dataDirectory)
         model = DeadweightModel(directory: dataDirectory)
         kills = KillLedger(directory: dataDirectory)
@@ -174,6 +197,9 @@ final class AppModel: ObservableObject {
         scanMemory = ScanMemory(contentsOf: dataDirectory.appendingPathComponent("scan-memory.json"))
         try? FileManager.default.removeItem(at: dataDirectory.appendingPathComponent("home-walk.json")) // replaced by scan-memory.json
         diskHistory = DiskHistory(contentsOf: dataDirectory.appendingPathComponent("disk-history.json"))
+        folderSizes = FolderSizeLog(contentsOf: dataDirectory.appendingPathComponent("folder-sizes.json"))
+        backgroundApps = BackgroundAppLog(contentsOf: dataDirectory.appendingPathComponent("background-apps.json"), now: Date())
+        diskGrowth = folderSizes.growth
         // Last disk scan, so "What to clear" opens instantly; it refreshes in the background.
         if let data = try? Data(contentsOf: dataDirectory.appendingPathComponent("disk-report.json")),
            let saved = try? HabitStore.decoder.decode(DiskReport.self, from: data) {
@@ -186,11 +212,26 @@ final class AppModel: ObservableObject {
         licenceRecord = licensing.record
     }
 
+#if DEBUG
+    /// For the page tests: shows these instead of what's running on this Mac.
+    func show(_ s: SystemSnapshot, _ apps: [Assessment], diskFullInDays days: Double?) {
+        system = s; assessments = apps; diskFullInDays = days
+        for i in 0..<30 {
+            var then = s
+            then.usedMemory = s.usedMemory - UInt64(29 - i) << 27
+            then.cpuPercent = s.cpuPercent + Double(i * 7 % 20)
+            live.note(then, at: Date().addingTimeInterval(Double(i - 29) * 6))
+        }
+        freed = Freed(names: ["Preview"], bytes: 1 << 30)
+    }
+#endif
+
     func start() {
         guard !started else { return }
         started = true
         notifier.onAction = { [weak self] action, info in self?.handle(action, info: info) }
         notifier.setUp()
+        resumeAllBuilds() // anything a crash left paused
         observeWorkspace()
         observePresence()
         watchVisibility()
@@ -306,6 +347,7 @@ final class AppModel: ObservableObject {
                         if !visible { self.relief.windowClosed(now: Date()) }
                         if self.calm { self.scheduleTimer() }
                     }
+                    self.live.run(visible)
                     guard visible, self.uiStale else { return }
                     self.uiStale = false
                     self.objectWillChange.send()
@@ -323,7 +365,11 @@ final class AppModel: ObservableObject {
         guard !sampling else { return }
         sampling = true
         let running = runningApps.list()
+        if backgroundApps.note(running.filter { !$0.isRegular }.compactMap(\.bundleID), at: Date()) {
+            backgroundApps.save(to: dataDirectory.appendingPathComponent("background-apps.json"))
+        }
         let systemSampler = systemSampler, processSampler = processSampler, activeWork = activeWork, audioMonitor = audio, assertions = assertions
+        let pausedPIDs = Set(pausedBuilds.map(\.pid))
         samplingQueue.async {
             audioMonitor.warm() // answers while the processes are read
             let snapshot = systemSampler.sample()
@@ -333,9 +379,14 @@ final class AppModel: ObservableObject {
             let audio = audioMonitor.pids(now: now)
             // Which apps are mid-build, running an agent, playing sound or keeping the Mac awake:
             // worked out here, once per check, so judging on the main thread only looks it up.
-            let busy = activeWork.update(groups: groups, tree: tree, assertions: assertions.read(now: now),
-                                         audioPIDs: audio, now: now)
+            var found = activeWork.update(groups: groups, tree: tree, assertions: assertions.latest(now: now),
+                                          audioPIDs: audio, now: now)
+            BuildPause.markBusy(&found, groups: groups, tree: tree, paused: pausedPIDs)
+            let busy = found
+            let builds = BuildLoad.builds(in: tree)
             Task { @MainActor in
+                self.builds = builds
+                self.tendPausedBuilds()
                 self.assess(snapshot, groups, audio: audio, busy: busy)
                 Self.clearFinishedObjects()
             }
@@ -364,6 +415,7 @@ final class AppModel: ObservableObject {
 
         system = snapshot
         menuBar.update(snapshot)
+        live.note(snapshot)
         setCalm(CheckSchedule.isCalm(snapshot, prefs: prefs))
         assessments = result
         // Only Dock apps: a quit is learned from only for those, and every other group (hundreds of
@@ -381,6 +433,8 @@ final class AppModel: ObservableObject {
         if diskHistory.record(free: snapshot.diskFree, at: now) { diskHistory.save(to: diskHistoryURL) }
         let floor = Int64(Double(snapshot.diskTotal) * (1 - prefs.diskAlertUsedPercent / 100))
         diskFullInDays = diskHistory.daysUntil(free: floor, now: now)
+        measureFoldersIfDue(free: snapshot.diskFree, now: now)
+        forgetGoneAppsIfDue(now: now)
         if !notificationsPaused { checkDiskForecast(snapshot, now: now) }
         for (r, outcome) in kills.expire(now: now) { resolve(r, outcome, at: now) }
         learnSettledQuits(now: now)
@@ -459,20 +513,43 @@ final class AppModel: ObservableObject {
                 let key = Self.key(a)
                 // Asked before the lines below clear RamClean's own bookkeeping for this quit.
                 self.learnFromManualQuit(a, key: key)
-                if self.pendingRelaunch.remove(key) != nil { self.relaunch(key: key) }
-                let wasQuitting = self.quitting.remove(key) != nil
-                if self.awaitingForceQuit.remove(key) != nil || wasQuitting { self.appExited(key) }
-                // Its "Quit?" and "didn't quit" notifications are moot now, however it quit.
-                self.notifier.withdraw(["suggest-\(key)", "force-\(key)"])
-                // An automatic clean sends one notice for everything it did, not one per app.
-                if let r = self.kills.noteTerminated(key: key, at: Date()), r.source != Self.autoCleanSource { self.announceQuit(r) }
-                if a.activationPolicy == .regular {
+                self.exited(key, name: Self.name(a))
+                if a.activationPolicy == .regular, !TestBuild.isOne(path: a.bundleURL?.path) {
                     self.habitStore.noteClosed(key: key, at: Date())
                     self.habitStore.log(.terminated, key: key, name: Self.name(a), at: Date())
                     self.refreshEvents()
                 }
             }
         })
+    }
+
+    /// An app is gone: finish whatever RamClean was doing about it.
+    private func exited(_ key: String, name: String) {
+        if pendingRelaunch.remove(key) != nil { relaunch(key: key) }
+        let wasQuitting = quitting.remove(key) != nil
+        if awaitingForceQuit.remove(key) != nil || wasQuitting { appExited(key) }
+        // Its "Quit?" and "didn't quit" notifications are moot now, however it quit.
+        notifier.withdraw(["suggest-\(key)", "force-\(key)"])
+        // An automatic clean sends one notice for everything it did, not one per app.
+        if let r = kills.noteTerminated(key: key, at: Date()), r.source != Self.autoCleanSource {
+            announceQuit(r)
+            showFreed(name, r.memoryBytes ?? 0)
+        }
+        if let memory = quitByChoice.removeValue(forKey: key) {
+            habitStore.log(.quitByChoice, key: key, name: name, bytes: memory, at: Date())
+            refreshEvents()
+            showFreed(name, memory)
+        }
+    }
+
+    /// Several quits close together add up in one note.
+    private func showFreed(_ name: String, _ bytes: UInt64) {
+        freed = Freed(names: (freed?.names ?? []) + [name], bytes: (freed?.bytes ?? 0) + bytes)
+        freedClears?.cancel()
+        freedClears = Task {
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { freed = nil }
+        }
     }
 
     /// You quit an app yourself (Cmd-Q, the Dock) that you weren't using and RamClean doesn't
@@ -485,12 +562,14 @@ final class AppModel: ObservableObject {
         }
         let last = lastAssessed[key]
         let byRamClean = quitting.contains(key) || awaitingForceQuit.contains(key) || pendingRelaunch.contains(key)
+            || quitByChoice[key] != nil
             || kills.pending.contains { $0.key == key }
         let alwaysKept = prefs.alwaysKeep.contains(key) || prefs.matches(prefs.alwaysKeep, a.bundleIdentifier)
         guard ManualQuit.shouldLearn(isRegular: a.activationPolicy == .regular, quitByRamClean: byRamClean,
                                      alwaysKept: alwaysKept, verdict: last?.verdict,
                                      wasInUse: foreground.wasInUse(key, at: now)),
               let features = last?.features,
+              !TestBuild.isOne(path: a.bundleURL?.path), habitStore.launches(of: key, on: now) < TestBuild.launchesPerDay,
               !ManualQuit.learnedToday(key, in: model.examples, now: now),
               licensing.state().unlocksActions // like a tapped answer, but never asks for a licence
         else { return }
@@ -512,8 +591,10 @@ final class AppModel: ObservableObject {
     private func launched(_ a: NSRunningApplication) {
         guard a.activationPolicy == .regular else { return }
         let key = Self.key(a), name = Self.name(a), now = Date()
-        habitStore.recordLaunch(key: key, name: name, at: now)
         notifier.withdraw(["quit-done-\(key)"]) // nothing left to relaunch
+        // One you're building opens over and over: not logged, and no sign you wanted the app back.
+        guard !TestBuild.isOne(path: a.bundleURL?.path) else { return }
+        habitStore.recordLaunch(key: key, name: name, at: now)
         if let hit = kills.noteLaunch(key: key, at: now) { resolve(hit.record, hit.outcome, at: now) }
         // Reopened soon after you quit it yourself: you wanted it, so that answer becomes "keep".
         // Within a couple of minutes it was only a restart, and nothing is learned.
@@ -608,6 +689,7 @@ final class AppModel: ObservableObject {
         case .forceQuit: forceQuit(key: key)
         case .relaunch: relaunch(key: key)
         case .alertFix: applyAlertFix(info)
+        case .buildsResume: resumeAllBuilds()
         case .autoCleanUndo:
             let hadClean = lastAutoClean != nil
             if let problem = undoAutoClean() { notifier.problem(hadClean ? "Couldn't put everything back" : "Nothing to undo", problem) }
@@ -641,13 +723,44 @@ final class AppModel: ObservableObject {
 
     /// Once: takes out answers learned from apps you only restarted, then retrains (`RestartCleanup`).
     private func removeRestartsOnce() {
-        guard !logCanBeTidied else { return }
+        guard !logCanBeTidied else { return removeTestBuildsOnce() }
         let directory = dataDirectory, model = model
         Task {
             await Task.detached(priority: .utility) { model.removeRestarts(events: HabitStore.allEvents(in: directory)) }.value
             UserDefaults.standard.set(true, forKey: Self.restartsRemovedKey)
+            removeTestBuildsOnce()
             modelStatus = model.status
             if !model.reload() { retrain() }
+        }
+    }
+
+    /// Once: takes out answers picked up from apps you were building (`TestBuild`), then retrains.
+    private func removeTestBuildsOnce() {
+        let done = "RamCleanTestBuildAnswersRemoved"
+        guard !UserDefaults.standard.bool(forKey: done) else { return }
+        let store = habitStore
+        let dropped = model.removeTestBuilds { store.launches(of: $0, on: $1) }
+        UserDefaults.standard.set(true, forKey: done)
+        modelStatus = model.status
+        if dropped > 0 { retrain() }
+    }
+
+    /// Once a day, forgets the usage of apps that haven't run for a while and aren't on this Mac
+    /// anymore (`HabitStore.idleApps`): deleted apps and old builds of your own.
+    private func forgetGoneAppsIfDue(now: Date) {
+        if let last = lastForgot, (0..<86_400).contains(now.timeIntervalSince(last)) { return }
+        lastForgot = now
+        let idle = habitStore.idleApps(now: now)
+        guard !idle.isEmpty else { return }
+        Task {
+            let gone = await Task.detached(priority: .utility) {
+                idle.filter { key in
+                    if key.hasPrefix("/") { return !FileManager.default.fileExists(atPath: key) }
+                    return !NSWorkspace.shared.urlsForApplications(withBundleIdentifier: key)
+                        .contains { !TestBuild.isOne(path: $0.path) && !$0.path.contains("/.Trash/") }
+                }
+            }.value
+            habitStore.forgetGone(gone)
         }
     }
 
@@ -657,12 +770,15 @@ final class AppModel: ObservableObject {
         for r in thresholds.update(s, now: now) {
             switch r {
             case .memory: sendAlert(AlertRecommender.memory(s, list, grown: grown))
-            case .cpu: sendAlert(AlertRecommender.cpu(s, list))
+            case .cpu:
+                // Folders are read only now, for the few builds the alert names.
+                sendAlert(AlertRecommender.cpu(s, list, builds: BuildLoad.withDetails(builds),
+                                               buildLimit: Int(prefs.maxBuildsAtOnce)))
             case .disk:
                 switch DiskAlertSource.choose(scannedAt: diskReport?.scannedAt, scanning: diskScanStep != nil, now: now) {
-                case .current: sendAlert(AlertRecommender.disk(s, diskReport))
+                case .current: sendAlert(AlertRecommender.disk(s, diskReport, growth: diskGrowth))
                 case .savedThenRescan:
-                    sendAlert(AlertRecommender.disk(s, diskReport?.droppingMissing()))
+                    sendAlert(AlertRecommender.disk(s, diskReport?.droppingMissing(), growth: diskGrowth))
                     scanDisk(byUser: false)
                 case .waitForScan:
                     diskAlertWaitingForScan = true
@@ -679,7 +795,7 @@ final class AppModel: ObservableObject {
         guard DiskForecastAlert.isDue(enabled: prefs.alertsEnabled, fullInDays: diskFullInDays, lastSent: last, now: now),
               let days = diskFullInDays, let loss = diskHistory.lossPerDay(now: now) else { return }
         UserDefaults.standard.set(now, forKey: Self.lastForecastKey)
-        sendAlert(AlertRecommender.diskForecast(s, diskReport?.droppingMissing(), days: days, lossPerDay: loss))
+        sendAlert(AlertRecommender.diskForecast(s, diskReport?.droppingMissing(), growth: diskGrowth, days: days, lossPerDay: loss))
         if diskReport.map({ now.timeIntervalSince($0.scannedAt) > 6 * 3600 }) ?? true { scanDisk(byUser: false) }
     }
 
@@ -690,6 +806,48 @@ final class AppModel: ObservableObject {
         refreshEvents()
     }
 
+    // MARK: - Pausing builds
+
+    /// The "Pause N builds" button: stops the newest builds over the limit, as of the last check.
+    func pauseExtraBuilds() {
+        let now = Date()
+        let extras = BuildPause.extras(BuildLoad.withDetails(builds), limit: Int(prefs.maxBuildsAtOnce))
+        let stopped = extras.compactMap { buildPauser.pause($0, now: now) }
+        guard !stopped.isEmpty else {
+            notifier.problem("Nothing to pause", "No more builds than your limit are running now.")
+            return
+        }
+        pausedBuilds += stopped
+        BuildPause.save(pausedBuilds, to: pausedBuildsURL)
+        builds.removeAll { b in stopped.contains { $0.pid == b.pid } }
+        let notice = BuildPause.pausedNotice(stopped)
+        notifier.buildsPaused(notice)
+        habitStore.log(.thresholdAlert, key: Resource.cpu.rawValue, name: notice.title, detail: notice.body, at: now)
+        refreshEvents()
+    }
+
+    /// Each check: continues what's left of builds that have ended, and one paused build once
+    /// fewer than the limit are working.
+    private func tendPausedBuilds() {
+        guard !pausedBuilds.isEmpty else { return }
+        let due = BuildPause.toResume(pausedBuilds, working: builds.count, limit: Int(prefs.maxBuildsAtOnce),
+                                      isAlive: buildPauser.isAlive)
+        guard !due.isEmpty else { return }
+        for b in due { buildPauser.resume(b) }
+        pausedBuilds.removeAll { due.contains($0) }
+        BuildPause.save(pausedBuilds, to: pausedBuildsURL)
+        if pausedBuilds.isEmpty { notifier.withdrawBuildsPaused() }
+    }
+
+    /// Continues every paused build now: the Resume button, quitting RamClean, and at launch
+    /// for any a crash left stopped.
+    func resumeAllBuilds() {
+        for b in pausedBuilds + BuildPause.load(from: pausedBuildsURL) { buildPauser.resume(b) }
+        pausedBuilds = []
+        BuildPause.save([], to: pausedBuildsURL)
+        notifier.withdrawBuildsPaused()
+    }
+
     /// The one-tap fix from an alert: quit the top app, or trash the biggest rebuildable cache.
     private func applyAlertFix(_ info: [AnyHashable: Any]) {
         guard let kind = (info["fixKind"] as? String).flatMap(AlertAction.Kind.init(rawValue:)),
@@ -697,6 +855,7 @@ final class AppModel: ObservableObject {
         switch kind {
         case .quit: quit(key: target, source: "alert")
         case .restart: restart(key: target)
+        case .pauseBuilds: pauseExtraBuilds()
         case .trash:
             let item = diskReport?.items.first { $0.path == target }
                 ?? DiskItem(name: (target as NSString).lastPathComponent, path: target, bytes: nil, kind: .cache, reason: "")
@@ -713,21 +872,35 @@ final class AppModel: ObservableObject {
     /// Asks the app to quit normally, so it can save or prompt. Apps with unsaved changes, or
     /// the one you're using, need a confirmation first. The unsaved check runs off the main
     /// thread, and the quit request goes out before any bookkeeping.
+    ///
+    /// Works for protected apps too: protection limits what RamClean suggests, not what you do.
+    /// Quitting one teaches nothing, since you may well need it again later.
     func quit(key: String, source: String) {
         let apps = Self.runningApps(key)
         guard !apps.isEmpty, !quitting.contains(key), allowed("Quitting apps") else { return }
         let name = Self.name(apps[0])
         let pids = apps.map(\.processIdentifier), front = apps.contains(where: \.isActive)
+        let assessment = assessments.first { $0.group.habitKey == key }
+        var protection: ProtectionReason?
+        if case .protected(let reason) = assessment?.verdict { protection = reason }
+        // Tapping Quit on a notification answers its suggestion, whatever the app has done since.
+        let byChoice = protection != nil && source != "notification" && source != "alert"
         quitting.insert(key)
         Task {
             let unsaved = await Self.anyUnsavedDocuments(pids)
-            if let risk = QuitRisk.reason(unsaved: unsaved, front: front), !confirmQuit(name: name, reason: risk) {
+            if let risk = QuitRisk.reason(unsaved: unsaved, front: front, protection: protection), !confirmQuit(name: name, reason: risk) {
                 quitting.remove(key)
                 lastNotified[key] = Date()
                 return
             }
             let apps = Self.runningApps(key)
             guard !apps.isEmpty else { quitting.remove(key); return }
+            if byChoice {
+                quitByChoice[key] = assessment?.group.memoryBytes ?? 0
+                apps.forEach { $0.terminate() }
+                watchQuit(key: key, name: name, pids: pids)
+                return
+            }
             apps.forEach { $0.terminate() }
 
             let now = Date()
@@ -788,13 +961,24 @@ final class AppModel: ObservableObject {
         Task {
             while true {
                 try? await Task.sleep(for: .seconds(1))
-                guard quitting.contains(key), !Self.runningApps(key).isEmpty else { return }
+                guard quitting.contains(key) else { return }
+                if Self.runningApps(key).isEmpty { finishIfUnannounced(key, name: name); return }
                 let responding = !(await Self.isUnresponsive(pids))
                 if watch.offer(responding: responding, now: Date()) { break }
             }
             quitting.remove(key)
             awaitingForceQuit.insert(key)
             notifier.offerForceQuit(key: key, name: name)
+        }
+    }
+
+    /// macOS doesn't announce menu bar apps quitting, so when the notice hasn't come a few
+    /// seconds after an app exited, do what it would have done.
+    private func finishIfUnannounced(_ key: String, name: String) {
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard Self.runningApps(key).isEmpty, quitting.contains(key) || quitByChoice[key] != nil else { return }
+            exited(key, name: name)
         }
     }
 
@@ -816,6 +1000,7 @@ final class AppModel: ObservableObject {
         if let name = apps.first.map(Self.name) {
             habitStore.log(.forceQuit, key: key, name: name, at: Date())
             refreshEvents()
+            finishIfUnannounced(key, name: name)
         }
     }
 
@@ -926,15 +1111,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Trains in the RamClean Trainer helper bundled next to RamClean's own executable, then loads
-    /// the model it saved. Create ML never runs in RamClean, so its memory and threads don't stay.
+    /// Learns from your answers again. Quick, but it reads them all, so off the main thread.
     func retrain(qos: DispatchQoS.QoSClass = .utility) {
         isTraining = true
         lastTrained = Date()
         let model = model
-        let helper = Bundle.main.url(forAuxiliaryExecutable: "RamClean Trainer")
         DispatchQueue.global(qos: qos).async {
-            let status = model.train(helper: helper)
+            let status = model.train()
             DispatchQueue.main.async {
                 self.modelStatus = status
                 self.isTraining = false

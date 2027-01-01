@@ -98,13 +98,19 @@ struct OverviewView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 gauges
+                if let freed = model.freed { FreedNote(freed: freed) }
                 summary(apps)
                 VStack(spacing: 0) {
                     ForEach(apps) { a in
-                        AppRow(assessment: a)
-                        Divider().opacity(0.5)
+                        VStack(spacing: 0) {
+                            AppRow(assessment: a)
+                            Divider().opacity(0.5)
+                        }
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .lively(apps.map(\.id))
                 .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
                 // Rows don't reshuffle under the pointer, so a click always hits the app you aimed at.
                 .onHover { order.frozen = $0 }
@@ -122,6 +128,7 @@ struct OverviewView: View {
                 }
             }
             .padding(20)
+            .lively(model.freed)
         }
         .onAppear(perform: takeRequestedPanel)
         .onChange(of: model.requestedPanel) { _, _ in takeRequestedPanel() }
@@ -141,11 +148,17 @@ struct OverviewView: View {
         if let s = model.system {
             // Each bar opens recommendations: what to quit (memory, CPU) or what to clear (disk).
             HStack(spacing: 12) {
-                bar(.memory, UsageBar(title: "Memory", value: s.memoryUsedFraction,
-                         detail: "\(Format.bytes(s.usedMemory)) of \(Format.bytes(s.totalMemory)) · pressure \(s.pressure.label) · swap \(Format.bytes(s.swapUsed))",
-                         tint: memoryTint(s), hint: "What to quit"))
-                bar(.cpu, UsageBar(title: "CPU", value: s.cpuPercent / 100, detail: "All cores", tint: .blue, hint: "What's busy"))
-                bar(.disk, UsageBar(title: "Disk used", value: 1 - s.diskFreeFraction,
+                bar(.memory, "Memory", WithLive(live: model.live) { live in
+                    let s = live.over(s)
+                    UsageBar(title: "Memory", value: s.memoryUsedFraction,
+                             detail: "\(Format.bytes(s.usedMemory)) of \(Format.bytes(s.totalMemory)) · pressure \(s.pressure.label) · swap \(Format.bytes(s.swapUsed))",
+                             tint: memoryTint(s), hint: "What to quit", trend: live.recent.points(\.memory))
+                })
+                bar(.cpu, "CPU", WithLive(live: model.live) { live in
+                    UsageBar(title: "CPU", value: live.over(s).cpuPercent / 100, detail: "All cores", tint: .blue, hint: "What's busy",
+                             trend: live.recent.points(\.cpu))
+                })
+                bar(.disk, "Disk used", UsageBar(title: "Disk used", value: 1 - s.diskFreeFraction,
                          detail: "\(Format.bytes(UInt64(max(0, s.diskFree)))) free of \(Format.bytes(UInt64(max(0, s.diskTotal))))",
                          tint: (1 - s.diskFreeFraction) * 100 >= model.prefs.diskAlertUsedPercent - 5 ? .red : .purple, hint: diskHint,
                          note: model.diskFullInDays.flatMap { days in
@@ -164,7 +177,7 @@ struct OverviewView: View {
         return wins >= 1_073_741_824 ? "Clear up to \(Format.bytes(UInt64(wins)))" : "What to clear"
     }
 
-    private func bar(_ p: UsagePanel, _ content: UsageBar) -> some View {
+    private func bar(_ p: UsagePanel, _ title: String, _ content: some View) -> some View {
         // Reset first, then open on the next run loop: if a popover was dismissed without
         // clearing its state, a click still reopens it instead of doing nothing.
         Button {
@@ -173,7 +186,7 @@ struct OverviewView: View {
         } label: { content.contentShape(Rectangle()) }
             .buttonStyle(.plain)
             .help(p == .disk ? "Show caches and large files you could clear" : "Show recommendations")
-            .accessibilityLabel("\(content.title) recommendations")
+            .accessibilityLabel("\(title) recommendations")
             .popover(isPresented: Binding(get: { panel == p }, set: { if !$0 { panel = nil } }), arrowEdge: .bottom) {
                 Group {
                     if p == .disk { DiskRecommendations() } else { AppRecommendations(panel: p) }
@@ -191,8 +204,9 @@ struct OverviewView: View {
             if dead.isEmpty {
                 Text("Nothing looks like deadweight right now.")
             } else {
-                Text("\(dead.count) app\(dead.count == 1 ? "" : "s") look\(dead.count == 1 ? "s" : "") like deadweight — quitting would free about \(Format.bytes(reclaim)).")
+                Text("\(dead.count) app\(dead.count == 1 ? "" : "s") look\(dead.count == 1 ? "s" : "") like deadweight\(dead.count == 1 ? " — quitting would free about \(Format.bytes(reclaim))" : "").")
             }
+            QuitAllButton(dead: dead)
             Spacer()
             Text(model.modelStatus.isTrained ? "Model: trained on \(model.modelStatus.examples) answers" : "Model: learning (\(model.modelStatus.examples) answers so far)")
                 .font(.caption).foregroundStyle(.secondary)
@@ -217,12 +231,13 @@ struct AppRow: View {
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(subtitle)
             }
             Spacer(minLength: 12)
-            Text(Format.bytes(g.memoryBytes)).monospacedDigit().frame(width: 80, alignment: .trailing)
+            Text(Format.bytes(g.memoryBytes)).monospacedDigit().contentTransition(.numericText()).lively(g.memoryBytes).frame(width: 80, alignment: .trailing)
             Text("\(Int(assessment.cpuAverage.rounded()))%").monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
             VerdictBadge(assessment: assessment).frame(width: 230, alignment: .leading)
             actions.frame(width: 120, alignment: .trailing)
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
+        .livelyRow(leaving: model.quitting.contains(g.habitKey))
     }
 
     private var subtitle: String {
@@ -249,12 +264,8 @@ struct AppRow: View {
                 .accessibilityLabel("Force Quit \(assessment.group.name)")
         } else if model.quitting.contains(key) {
             QuittingLabel()
-        } else if case .protected = assessment.verdict {
-            if let g = model.grown[key] {
-                RestartButton(name: assessment.group.name, key: key, growth: g)
-            } else {
-                Color.clear.frame(height: 1)
-            }
+        } else if assessment.isProtected {
+            ProtectedActions(assessment: assessment, source: "window").frame(minHeight: 1)
         } else {
             HStack(spacing: 6) {
                 Button("Quit") { model.quit(key: key, source: "window") }

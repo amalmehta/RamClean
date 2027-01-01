@@ -13,7 +13,7 @@ flowchart LR
     A[Every 15 s, 30 s while all is calm, once a minute when you're away:<br/>sample processes, memory, CPU, disk, audio] --> B[Group helpers under their app]
     B --> C{Protected?<br/>in front · playing audio ·<br/>terminal running claude ·<br/>busy work tool · always keep}
     C -- yes --> K[Leave it alone]
-    C -- no --> D[Deadweight score<br/>rules of thumb + Create ML model]
+    C -- no --> D[Deadweight score<br/>rules of thumb + what your answers taught it]
     D -- memory tight and score ≥ 70% --> N[Notification: Quit? Keep? Always keep?]
     N -- your answer --> L[(Habit log + training answers)]
     A --> T{Memory ≥ 85% and tight · CPU ≥ 97% for 2 min · Disk ≥ 99%}

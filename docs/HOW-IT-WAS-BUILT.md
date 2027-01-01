@@ -67,10 +67,12 @@ flowchart TD
 | Features and rule of thumb | `RamCleanCore/Sources/RamCleanCore/Features.swift` | Turns one app at one moment into 12 numbers plus its ID, and gives a hand-written score. |
 | Protection rules | `RamCleanCore/Sources/RamCleanCore/Protection.swift` | Hard "never suggest" rules, checked before any score. |
 | Assessor and policy | `RamCleanCore/Sources/RamCleanCore/Assessor.swift` | Gives each app a verdict, picks at most one app to suggest, and averages CPU. |
-| Deadweight model | `RamCleanCore/Sources/RamCleanCore/DeadweightModel.swift` | Trains a boosted-tree classifier on your answers and blends it with the rule of thumb. |
+| Deadweight model | `RamCleanCore/Sources/RamCleanCore/DeadweightModel.swift` | Learns from your answers where to draw the line, and blends that with the rule of thumb. |
 | Kill ledger | `RamCleanCore/Sources/RamCleanCore/KillLedger.swift` | Follows each quit for 30 minutes and turns what happened into a label. |
 | Quit reason | `RamCleanCore/Sources/RamCleanCore/QuitReason.swift` | Writes the one-line "why" on each suggestion, at most 80 characters. |
 | Threshold alerts | `RamCleanCore/Sources/RamCleanCore/Alerts.swift` | Decides when memory, CPU or disk crossed its line, and writes the alert and its fix. |
+| Too many builds at once | `RamCleanCore/Sources/RamCleanCore/BuildLoad.swift` | Counts the builds running together, so a CPU alert caused by them names the projects building instead of apps to quit. |
+| Pausing builds | `RamCleanCore/Sources/RamCleanCore/BuildPause.swift` | The alert's one-tap fix: stops the newest builds over the limit and starts them again as the others finish, on request, or when RamClean quits or reopens. |
 | Forecasts | `RamCleanCore/Sources/RamCleanCore/Forecast.swift` | Predicts when the disk will fill, and spots apps whose memory has swollen. |
 | Disk scanner | `RamCleanCore/Sources/RamCleanCore/DiskScanner.swift` | Finds caches, old build folders, unused apps, old downloads, large files and the Trash. |
 | Notifier | `App/Notifier.swift` | Sends notifications with action buttons and routes taps back to the app model. |
@@ -90,7 +92,7 @@ flowchart TD
     PROT["Protection before score"]
     FEAT["Habit features"]
     HEUR["Rule-of-thumb score"]
-    GBT["Boosted trees with an other-app category"]
+    GBT["Logistic regression on that score"]
     LBL["Labels from what happened after a quit"]
     BLEND["Trust-weighted blend"]
     FNV["FNV-1a digest for model reuse"]
@@ -104,7 +106,7 @@ flowchart TD
     FP --> AVG --> PROT
     AW --> PROT
     FEAT --> HEUR --> BLEND
-    FEAT --> GBT --> BLEND
+    HEUR --> GBT --> BLEND
     LBL --> GBT
     FNV --> GBT
     PROT --> BLEND
@@ -140,7 +142,7 @@ $$p = 0.15 + 0.8\,\text{idle} - 0.45\,\text{habit} - 0.5\,[\text{audio}],\qquad 
 
 The result is clipped to 0.01 to 0.99. Lives in `RamCleanCore/Sources/RamCleanCore/Features.swift` (`HeuristicScorer`).
 
-**Boosted trees with an other-app category.** A boosted-tree classifier is a chain of small decision trees, each one fixing the errors of the ones before it. It handles rules like "idle *and* rarely used" that a straight weighted sum can't. RamClean uses Create ML's `MLBoostedTreeClassifier` with depth 4, 40 iterations and a fixed seed. Create ML refuses app IDs it hasn't seen, so every answer is trained twice: once under its real ID and once as `_other`. Apps you never answered about are scored as `_other`, so the model learns both "you always keep Spotify" and a general pattern. It trains only with at least 8 answers, including 3 quits and 3 keeps. With 20 or more, every fifth answer is held out to measure accuracy, then the model is retrained on all of them. Lives in `RamCleanCore/Sources/RamCleanCore/DeadweightModel.swift`.
+**Logistic regression on the rule-of-thumb score.** The rules give every app a score, but your line between "quit" and "keep" may sit elsewhere. A logistic regression with one input, that score $h$, learns it: $p_{\text{model}} = 1/(1 + e^{-(w h' + b)})$, where $h'$ is $h$ scaled to mean 0 and spread 1, and $w \ge 0$ so it never turns the rules upside down. Quits and keeps count equally however many there are of each. RamClean first used Create ML's boosted trees; on real answers they did no better on ones they hadn't seen, so the simpler model replaced them. It trains only with at least 8 answers, including 3 quits and 3 keeps. Lives in `RamCleanCore/Sources/RamCleanCore/UsageModel.swift`.
 
 **Labels from what happened after a quit.** Tapping Quit is an answer, but a weak one. `KillLedger` follows each quit for 30 minutes. If you reopen the app in that window, the answer is relabelled `keep` and logged as a regret. If the app never actually quit, for example because you cancelled its save dialog, the `deadweight` answer is removed, since it taught nothing true. The ledger is saved to `kills.json`, so a restart doesn't lose it. Lives in `RamCleanCore/Sources/RamCleanCore/KillLedger.swift`, used in `App/AppModel.swift` (`resolve`).
 
@@ -148,9 +150,9 @@ The result is clipped to 0.01 to 0.99. Lives in `RamCleanCore/Sources/RamCleanCo
 
 $$w = \min\!\left(0.85,\ \frac{n}{40}\right),\qquad \text{score} = w\,p_{\text{model}} + (1-w)\,h$$
 
-Scoring lives in `RamCleanCore/Sources/RamCleanCore/DeadweightModel.swift` (`score`); training in `RamCleanCore/Sources/RamCleanTraining/Trainer.swift`, run by the RamClean Trainer helper so Create ML's memory and threads leave with that process.
+Scoring lives in `RamCleanCore/Sources/RamCleanCore/DeadweightModel.swift` (`score`); training in `UsageModel.swift`.
 
-**FNV-1a digest for model reuse.** FNV-1a is a simple hash: for each byte, XOR it in, then multiply by a fixed prime. RamClean hashes all training answers (as sorted-key JSON) and saves the hash next to the compiled model. At launch, if the hash still matches, it loads the saved model instead of spending a second or more retraining. Lives in `RamCleanCore/Sources/RamCleanCore/DeadweightModel.swift` (`digest`, `restoreSaved`).
+**FNV-1a digest for model reuse.** FNV-1a is a simple hash: for each byte, XOR it in, then multiply by a fixed prime. RamClean hashes all training answers (as sorted-key JSON) and saves the hash next to the model. At launch, if the hash still matches, it uses the saved model instead of retraining. Lives in `RamCleanCore/Sources/RamCleanCore/DeadweightModel.swift` (`digest`, `reload`).
 
 $$h_0 = \texttt{0xcbf29ce484222325},\qquad h \leftarrow (h \oplus b) \times \texttt{0x100000001B3} \bmod 2^{64}$$
 
@@ -178,13 +180,13 @@ The input: Google Chrome has sat in the background for three hours, using 2 GB, 
 4. **Busy check.** `AudioMonitor.pids` and `AssertionCache.read` feed `ActiveWorkTracker.update` (`ActiveWork.swift`). Chrome has no build tool, no agent, no audio and no sleep assertion, so it isn't busy.
 5. **Judge on the main thread.** `AppModel.assess` credits foreground time (`creditForeground`) and updates `CPUHistory.record`. It then runs `Assessor.assess` (`Assessor.swift`). For Chrome, `HabitStore.stats` gives 180 minutes idle and its 14-day usage, and `FeatureVector.make` builds the 12 numbers.
 6. **Protection.** `ProtectionRules.reason` (`Protection.swift`) finds nothing: Chrome isn't frontmost, isn't on the always-keep list, hosts no terminal work and was last used more than 20 minutes ago.
-7. **Score.** `DeadweightModel.score` (`DeadweightModel.swift`) computes `HeuristicScorer.score`. If the model is trained, it also asks it for a probability, passing Chrome's ID or `_other`, and blends the two. A score of 0.7 or more gives the verdict `.deadweight`.
+7. **Score.** `DeadweightModel.score` (`DeadweightModel.swift`) computes `HeuristicScorer.score`. If the model is trained, it also asks it for a probability and blends the two. A score of 0.7 or more gives the verdict `.deadweight`.
 8. **Pick.** `SuggestionPolicy.pick` (`Assessor.swift`) checks that notifications are on, that no suggestion went out in the last 10 minutes, and that Chrome wasn't asked about in the last 4 hours. Memory is tight (85% ≥ 80%) and Chrome is over 400 MB, so it qualifies. Among the apps that qualify, it picks the largest memory × score.
 9. **Notify.** `AppModel.suggest` writes the body with `QuitReason.text` (`QuitReason.swift`), for example "Idle 3 h, 2 GB, barely used this week." `Notifier.suggest` (`App/Notifier.swift`) sends "Quit Google Chrome?" with Quit, Keep running and Always keep. The `.suggested` event goes to `events.jsonl` via `HabitStore.log`.
 10. **You tap Quit.** `Notifier.userNotificationCenter(_:didReceive:)` calls `AppModel.handle(.quit)`, which calls `AppModel.quit`. That checks for unsaved windows through Accessibility (`hasUnsavedDocuments` reads `kAXEditedAttribute`) and asks first if there are any. Then it calls `terminate()` on each Chrome instance.
 11. **Record the answer.** In the same task, `KillLedger.recordKill` starts the 30-minute follow-up. `AppModel.record` adds a `deadweight` example to `training.jsonl` via `DeadweightModel.add`. `HabitStore.recordDecision(.quitBySuggestion)` updates Chrome's answer history. `watchQuit` offers Force Quit if Chrome stops answering for 3 seconds in a row, or is still running after 10 seconds.
 12. **Chrome exits.** The workspace terminate observer in `observeWorkspace` calls `KillLedger.noteTerminated`, then `announceQuit`, which sends "Quit Google Chrome" with the memory freed and a Relaunch button (`Notifier.quitDone`).
-13. **Retrain.** `scheduleRetrain` waits 15 seconds (or, with 100 or more answers, until 15 minutes after the last training), then `retrain` calls `DeadweightModel.train(helper:)` on a background queue. That starts RamClean Trainer (`Contents/MacOS/RamClean Trainer`), which fits the model, saves it compiled with its FNV-1a digest and exits; RamClean then loads it with `reload`.
+13. **Retrain.** `scheduleRetrain` waits 15 seconds (or, with 100 or more answers, until 15 minutes after the last training), then `retrain` calls `DeadweightModel.train` off the main thread. That fits `UsageModel` in milliseconds and saves it in `model.json` with its FNV-1a digest.
 14. **The 30 minutes close.** If you reopen Chrome in time, `AppModel.launched` gets `.relaunched` from `KillLedger.noteLaunch`. `resolve` then logs a regret and calls `DeadweightModel.relabelLatest(... to: .keep)`, so the model learns you wanted it. If you don't, `KillLedger.expire` on a later check returns `.stayedClosed`, which confirms the `deadweight` label. If Chrome never quit, the outcome is `.neverQuit` and `DeadweightModel.removeLatest` takes the answer back.
 
 ## Where this came from

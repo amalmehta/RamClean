@@ -51,6 +51,9 @@ public enum HabitEventKind: String, Codable, Sendable {
     /// Moved to the Trash by an automatic clean rather than by you. Counts as freed space like
     /// `movedToTrash`; logged apart so the Activity Log can say who did it.
     case autoTrashed
+    /// You quit a protected app from RamClean: your choice, not an answer about whether it's
+    /// deadweight. Logged once it has exited, with the memory it was using.
+    case quitByChoice
 }
 
 public struct HabitEvent: Codable, Equatable, Sendable, Identifiable {
@@ -197,6 +200,28 @@ public final class HabitStore {
               now.timeIntervalSince(last) < 3600 else { return }
         habits[key]!.ignoredSuggestions = nil
         dirty = true
+    }
+
+    /// How many times the app was opened on the day of `date`.
+    public func launches(of key: String, on date: Date) -> Int { habits[key]?.launchesByDay[dayKey(date)] ?? 0 }
+
+    /// Apps with nothing happening for `goneDays` (`testBuildDays` for ones run from a build
+    /// folder), to forget if they're no longer on this Mac.
+    public func idleApps(now: Date) -> [String] {
+        habits.values.filter { h in
+            let last = [h.lastActive, h.lastSuggested, h.firstSeen].compactMap { $0 }.max()!
+            let days = TestBuild.isOne(path: h.key) ? Self.testBuildDays : Self.goneDays
+            let cut = now.addingTimeInterval(-days * 86_400)
+            return last < cut && !h.launchesByDay.keys.contains { $0 >= dayKey(cut) }
+        }.map(\.key)
+    }
+
+    public static let goneDays = 30.0
+    public static let testBuildDays = 7.0
+
+    /// Drops these apps' usage. What you answered about them stays with the model.
+    public func forgetGone(_ keys: [String]) {
+        for k in keys where habits.removeValue(forKey: k) != nil { dirty = true }
     }
 
     public func suggestionHistory(for key: String) -> SuggestionHistory? {

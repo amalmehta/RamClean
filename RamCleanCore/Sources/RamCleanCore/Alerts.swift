@@ -88,9 +88,10 @@ public struct ThresholdMonitor {
 
 /// The one-tap fix offered as a notification button.
 public struct AlertAction: Equatable, Sendable {
-    public enum Kind: String, Sendable { case quit, trash, restart }
+    public enum Kind: String, Sendable { case quit, trash, restart, pauseBuilds }
     public var kind: Kind
-    /// App key for `.quit` and `.restart`, file path for `.trash`.
+    /// App key for `.quit` and `.restart`, file path for `.trash`, empty for `.pauseBuilds`
+    /// (which builds are extra is worked out afresh when the button is pressed).
     public var target: String
     public var label: String
 }
@@ -152,6 +153,25 @@ public enum AlertRecommender {
                             action: AlertAction(kind: .quit, target: top.group.habitKey, label: "Quit \(top.group.name)"))
     }
 
+    /// The CPU alert when the cause is more builds running together than `limit`. Quitting an idle
+    /// app wouldn't help then, so it names the projects that are building instead, and its one-tap
+    /// fix pauses the newest builds over the limit. Nil at or under the limit: the ordinary CPU
+    /// alert applies.
+    public static func tooManyBuilds(_ s: SystemSnapshot, _ builds: [BuildJob], limit: Int) -> AlertContent? {
+        let limit = max(1, limit), extra = builds.count - limit
+        guard extra > 0 else { return nil }
+        let body = "\(builds.count) builds are running together (\(BuildLoad.summary(builds))) and CPU is at \(pct(s.cpuPercent)). "
+            + "They share the same cores, so each one slows the others. "
+            + "Pause the newest \(extra == 1 ? "one" : "\(extra)") and RamClean starts \(extra == 1 ? "it" : "them") again, one at a time, as the others finish."
+        return AlertContent(resource: .cpu, title: "Too many builds at once", body: body,
+                            action: AlertAction(kind: .pauseBuilds, target: "", label: BuildPause.buttonLabel(extra)))
+    }
+
+    /// `builds` are the builds working now; over `buildLimit` of them, that's what the alert says.
+    public static func cpu(_ s: SystemSnapshot, _ list: [Assessment], builds: [BuildJob], buildLimit: Int) -> AlertContent {
+        tooManyBuilds(s, builds, limit: buildLimit) ?? cpu(s, list)
+    }
+
     public static func cpu(_ s: SystemSnapshot, _ list: [Assessment]) -> AlertContent {
         let title = "CPU is at \(pct(s.cpuPercent))"
         let picks = Array(quittable(list, by: { $0.cpuAverage }, minimum: 10).prefix(2))
@@ -171,17 +191,21 @@ public enum AlertRecommender {
     }
 
     /// The early warning: the disk isn't over its line yet, but will be in `days` at this rate.
-    public static func diskForecast(_ s: SystemSnapshot, _ report: DiskReport?, days: Double, lossPerDay: Double) -> AlertContent {
-        var content = disk(s, report)
+    public static func diskForecast(_ s: SystemSnapshot, _ report: DiskReport?, growth: DiskGrowth? = nil, days: Double, lossPerDay: Double) -> AlertContent {
+        var content = disk(s, report, growth: growth)
         let when = days < 1.5 ? "about a day" : "about \(Int(days.rounded())) days"
         content.title = "Disk will be full in \(when)"
         content.body = "Free space is shrinking by \(HumanFormat.bytes(UInt64(lossPerDay))) a day. " + content.body
         return content
     }
 
-    public static func disk(_ s: SystemSnapshot, _ report: DiskReport?) -> AlertContent {
+    public static func disk(_ s: SystemSnapshot, _ report: DiskReport?, growth: DiskGrowth? = nil) -> AlertContent {
         let title = "Disk is \(pct((1 - s.diskFreeFraction) * 100)) full"
         var body = "Only \(HumanFormat.bytes(UInt64(max(0, s.diskFree)))) free. "
+        // The cause first: what to clear is often somewhere else entirely.
+        if let grown = growth?.items.prefix(2), !grown.isEmpty {
+            body += "Grew most lately: " + grown.map { "\($0.name) (+\(HumanFormat.bytes(UInt64($0.bytes))))" }.joined(separator: ", ") + ". "
+        }
         guard let report else {
             return AlertContent(resource: .disk, title: title, body: body + "Open RamClean to see what to clear.", action: nil)
         }

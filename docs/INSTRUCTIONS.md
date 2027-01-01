@@ -55,7 +55,13 @@ To time a real disk scan of your home folder, step by step:
 cd RamCleanCore && RAMCLEAN_BENCH=1 swift test --filter ScanBenchmark
 ```
 
-The 202 tests (4 opt-in benchmarks are skipped) cover automatic cleaning (when it runs, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, Create ML training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
+The 263 core tests (5 opt-in benchmarks are skipped) cover automatic cleaning (when it runs, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
+
+To check every page of the app with sample data (it reads what each page shows, without running RamClean):
+
+```bash
+./scripts/test-pages.sh
+```
 
 ## Using it
 
@@ -72,7 +78,13 @@ log show --last 1d --info --predicate 'subsystem == "com.amalmehta.RamClean"'
 - CPU stays at **97%** or more for **2 minutes**
 - the disk is **99%** full
 
-Each alert names what to do: the idle apps to quit (with how much they'd free), the busiest app if nothing is idle, or what to clear on disk. Disk advice covers rebuildable caches, build files in projects you've stopped working on, apps you haven't opened in months, and old big files to move to an external drive.
+Each alert names what to do: the idle apps to quit (with how much they'd free), the busiest app if nothing is idle, or what to clear on disk.
+
+**Too many builds at once.** When the CPU alert fires while more than **3** builds are running together, quitting an idle app wouldn't help, so the alert says so instead and names the projects that are building ("SparkForge ×3, RamClean ×2, Ridge Run"). A build is `xcodebuild`, Xcode's own build service, `swift build` or `swift test`, `cargo`, `make`, `ninja`, `cmake` or `bazel`, together with the compilers it started, while it's using at least 10% of a core. Change the limit in Settings → Thresholds.
+
+The alert's **Pause N builds** button stops the newest builds over the limit where they are; the ones that started first, and are closest to finishing, keep going. A paused build isn't ended: it keeps its place and carries on from the same point. RamClean starts paused builds again one at a time as the running ones finish. **Resume now** on the "Paused N builds" notice, or **Resume N paused builds** in the menu bar, starts them all at once. They also start again whenever RamClean quits, and when it next opens if it crashed, so nothing stays paused for good. While a build is paused, anything waiting for it waits too, and a tool with its own time limit (a Claude Code command, a CI script) may give up on it.
+
+Disk advice covers rebuildable caches, build files in projects you've stopped working on, apps you haven't opened in months, and old big files to move to an external drive.
 
 Alert buttons:
 - **The top fix:** "Quit Spotify", or "Trash uv" for the biggest rebuildable cache. It's always recoverable; a quit is polite first, then Force Quit is offered.
@@ -85,7 +97,7 @@ While a resource stays over its line, you're reminded at most once an hour. Afte
 
 - **Memory → What to quit:** your Dock apps ranked by memory. Each shows RamClean's call (Quit, Keep or Protected), the reasons ("Idle 3 h · Rarely used (1 of 14 days) · You quit it 2× before"), and Quit / Keep buttons. The header names the apps it recommends quitting and how much memory that frees.
 - **CPU → What's busy:** the same list ranked by CPU.
-- **Disk → What to clear:** the Disk card says how much the last scan found to clear ("Clear up to 124 GB") and, on its own line, when the disk will be full at the current rate. Click it and the list opens instantly with the last scan's results. At the top, **Where to win space** shows how much each kind of thing could free (a coloured bar plus totals: caches, old project builds, unused apps, old downloads, big files to move, Trash) and the **three biggest single wins**, each with its buttons, so you see where the space is without scrolling. If they're more than 30 minutes old, a fresh scan runs in the background and replaces them when done. Refreshes reuse sizes of folders that haven't changed (remembered across relaunches), so they take a few seconds; **Rescan** looks for new files and measures everything from scratch (around 10 s). On the very first scan, results appear as each part finishes. It covers:
+- **Disk → What to clear:** the Disk card says how much the last scan found to clear ("Clear up to 124 GB") and, on its own line, when the disk will be full at the current rate. Click it and the list opens instantly with the last scan's results. At the top, **Grew since…** names the folders that got bigger since about a day before, once RamClean has measured them twice. Below it, **Where to win space** shows how much each kind of thing could free (a coloured bar plus totals: caches, old project builds, unused apps, old downloads, big files to move, Trash) and the **three biggest single wins**, each with its buttons, so you see where the space is without scrolling. If they're more than 30 minutes old, a fresh scan runs in the background and replaces them when done. Refreshes reuse sizes of folders that haven't changed (remembered across relaunches), so they take a few seconds; **Rescan** looks for new files and measures everything from scratch (around 10 s). On the very first scan, results appear as each part finishes. It covers:
   - **Rebuildable caches:** app caches in `~/Library/Caches` over 500 MB and in `~/.cache`, Xcode build data, archives and device support, simulator caches, simulators whose runtime is no longer installed, the Homebrew cache, and npm, Yarn, pnpm, Gradle and Cargo caches.
   - **Build files in projects you've stopped working on:** `node_modules`, `.venv`, `target`, `.build`, `build`, `dist` and similar, in code projects with no changes for 30 days. `node_modules` folders up to 8 folders deep in your home folder (outside `~/Library` and hidden folders) are found this way too, even without other project files. Each says how to get it back (e.g. `npm install`). One inside another git checkout that has no git of its own, like the `node_modules` Emscripten's SDK keeps in `~/emsdk/upstream/emscripten`, is part of a tool rather than a project, so it's listed with a caution and never ticked by Select All Safe or cleaned automatically.
 
@@ -106,7 +118,7 @@ While a resource stays over its line, you're reminded at most once an hour. Afte
   - **Uninstall** (unused apps) moves the app to the Trash. If it left data in `~/Library`, RamClean lists it and offers to move that too; Undo puts it all back.
   - **Show in Finder.**
 
-  RamClean never empties the Trash, and deletes nothing permanently except through a Clean Up command you confirm. Every move and cleanup is written to the habit log. Items to double-check (like Xcode archives, or an app's leftover settings) carry an orange note. The Docker disk image and the Trash are advice only. The first scan may make macOS ask for access to Desktop, Documents, Downloads or an external drive; RamClean only reads sizes there.
+  RamClean never empties the Trash, and deletes nothing permanently except through a Clean Up command you confirm. Every move and cleanup is written to the habit log. Items to double-check (like Xcode archives, or an app's leftover settings) carry an orange note. While Docker is running, its build cache and unused images are listed with a **Clean Up** button; containers and volumes are never touched. The Docker disk image itself and the Trash are advice only. The first scan may make macOS ask for access to Desktop, Documents, Downloads or an external drive; RamClean only reads sizes there.
 
 **Clean up automatically (off until you turn it on).** Settings → General → **Clean up automatically**. With nobody asked, RamClean:
 - **every 15 minutes, quits apps marked deadweight** (score at or above your threshold, 70%) that you haven't had in front for 1 hour (**Quit apps idle for**: 30 minutes, 1 hour or 2 hours), use at least 400 MB, and have no unsaved changes. A shorter wait frees memory sooner; a longer one quits fewer apps you were about to come back to. Protected apps (in front, playing audio, building, running Claude, always keep, work tools that are busy) are never touched. Apps are asked to quit politely, as with Quit.
@@ -118,14 +130,18 @@ How it learns: an automatic quit isn't your answer, so it doesn't teach the mode
 
 Good to know: without Accessibility access RamClean can't see unsaved changes; the app's own "Save changes?" prompt is then the backstop, and the app stays open. Projects in Desktop, Documents or Downloads are only searched once you've opened the Disk list yourself, since that may raise a macOS permission prompt. Undo works for a week, even if RamClean restarts; after that, folders are still in the Trash (Put Back in Finder).
 
+**Live bars.** While a RamClean window or the menu bar panel is open, Memory and CPU update every 2 seconds, with the last 3 minutes drawn behind them. When an app quits, its row slides away and a note says about how much memory came back. With Reduce Motion on (System Settings → Accessibility → Motion or Display), nothing animates.
+
 **Overview window.** Shows memory, CPU and disk use, and every Dock app with its memory, its CPU (averaged over the last few checks) and RamClean's verdict:
 
 - **Deadweight NN%** (orange). RamClean thinks you could quit it.
 - **Keep · NN%** (green). Not idle enough or used often enough to suggest.
 - **Busy** (blue tag by the name, with the reason). Never suggested while it lasts: it's building (a compiler or bundler is working under it), Claude Code inside it is running tasks, it's playing audio, or it's keeping the Mac awake. It stays busy for 2 minutes after the last sign, and any "Quit?" notification about it is taken back.
-- **Lock + reason** (gray). Protected and never suggested: you're using it, it's running a command in a terminal (like `claude`), it's a busy work tool, it's on your always-keep list, it's part of macOS, or RamClean is still learning about it.
+- **Lock + reason** (gray). Protected and never suggested: you're using it, it's running a command in a terminal (like `claude`), it's a busy work tool, it's on your always-keep list, it's part of macOS, or RamClean is still learning about it. You can still quit it yourself.
 
 **Quit** asks the app to quit politely. If it's still running after 8 seconds (you can change this), RamClean offers **Force Quit**. The 👍 button means "keep this". Both buttons are answers the model learns from.
+
+**You can quit any app, protected or not.** Protection only limits what RamClean suggests or does by itself. Every app has a **Quit** button in the Overview (menu bar apps are in the list at the bottom, and ⌘F finds one by name), and **Quit any app** in the menu bar panel lists everything open, biggest first. RamClean asks first if the app has unsaved changes, is in front, or is in the middle of something, like a build or a terminal running `claude`; then it does what you say. Quitting a protected app teaches the model nothing. The exceptions are RamClean itself (use its power button), the parts of macOS that run your desktop, like Finder and the Dock, and command-line tools and background processes, which aren't apps.
 
 Rows stay in place while the pointer is over the list, and re-sort by memory at most once a minute or when you click **Refresh**, so a click never lands on the wrong app.
 
@@ -141,7 +157,7 @@ Menu bar apps, command-line tools and background processes are listed in a colla
 
 **Settings (⌘,)**
 - **General:** always open, notifications on/off, test notification, **Clean up automatically**, how long an app must sit idle, how often build folders are cleared, check interval, Force Quit delay.
-- **Thresholds:** when to suggest apps (memory trigger, minimum app size, CPU hog level, deadweight score, cooldowns), threshold alerts (memory, CPU and how long, disk, reminder interval), and what counts as unused (not opened for N days) versus active work (touched within N days).
+- **Thresholds:** when to suggest apps (memory trigger, minimum app size, CPU hog level, deadweight score, cooldowns), threshold alerts (memory, CPU and how long, how many builds at once, disk, reminder interval), and what counts as unused (not opened for N days) versus active work (touched within N days).
 - **Protection:** recent-use window, busy work tools and their CPU level, menu bar utilities, always-keep list, and the editable list of work tools (bundle IDs; `com.jetbrains.*` matches a prefix).
 - **Data:** where data lives, Show in Finder, clear habit history, reset preferences.
 - **Licence:** trial days left, licensed, licensed offline, or expired; **Buy**; paste a licence key and **Activate**; **Check Now** and **Deactivate on This Mac…**. General also has **Check for Updates…** and automatic update checks (also in the RamClean menu).
@@ -159,10 +175,14 @@ Everything stays in `~/Library/Application Support/RamClean/`. The only things s
 | `habits.json` | Seconds in front per app per day, launches, last active, your answer counts (60 days kept) |
 | `events.jsonl` | Activity log, one JSON event per line (apps opening and closing are kept 14 days, suggestions and alerts 90; your answers stay) |
 | `undo.json` | The last automatic clean, so Undo still works after a restart |
+| `paused-builds.json` | Builds RamClean has paused, so they can be started again after a crash; removed when none are paused |
 | `training.jsonl` | Your answers: each app's features at that moment and Quit / Keep |
 | `meta.json` | When RamClean started watching |
 | `disk-report.json` | The last disk scan, so "What to clear" opens instantly |
 | `scan-memory.json` | What the last walk of your home folder found (used when Spotlight isn't indexing it) and the last list of unavailable simulators, so refreshes don't redo them |
+| `folder-sizes.json` | How big your biggest folders were on the last few days, to name what grew |
+| `package-sizes.json` | Remembered sizes of installed packages and git data, so measuring is faster |
+| `background-apps.json` | When menu bar and background apps last ran |
 | `sizes.json` | Remembered folder sizes, so refreshes (even after a relaunch) only re-measure what changed |
 | `feedback.jsonl` | Feedback you've written |
 

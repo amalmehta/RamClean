@@ -124,7 +124,7 @@ struct ActivityView: View {
         case .launched: return "Opened"
         case .terminated: return "Closed"
         case .suggested: return "Suggested quitting"
-        case .quitBySuggestion: return "You quit"
+        case .quitBySuggestion, .quitByChoice: return "You quit"
         case .kept: return "You kept"
         case .alwaysKept: return "Always keep:"
         case .forceQuit: return "Force quit"
@@ -149,7 +149,7 @@ struct ActivityView: View {
         case .launched: return "arrow.up.forward.app"
         case .terminated: return "xmark.app"
         case .suggested: return "bell"
-        case .quitBySuggestion, .forceQuit: return "moon.zzz.fill"
+        case .quitBySuggestion, .quitByChoice, .forceQuit: return "moon.zzz.fill"
         case .kept, .alwaysKept: return "hand.thumbsup.fill"
         case .regretRelaunch: return "arrow.uturn.backward"
         case .stayedClosed: return "checkmark.circle"
@@ -170,7 +170,7 @@ struct ActivityView: View {
     }
     private func color(_ k: HabitEventKind) -> Color {
         switch k {
-        case .quitBySuggestion, .forceQuit, .suggested, .autoQuit: return .orange
+        case .quitBySuggestion, .quitByChoice, .forceQuit, .suggested, .autoQuit: return .orange
         case .kept, .alwaysKept: return .green
         case .regretRelaunch, .autoReopened, .diskWarning, .thresholdAlert: return .red
         default: return .secondary
@@ -209,12 +209,12 @@ struct ModelView: View {
                 If you reopen an app within 30 minutes of RamClean quitting it, that answer flips to "keep". \
                 Quitting an app yourself that you haven't had in front for a minute counts as a "quit" answer too (at most one per app a day), and flips to "keep" if you reopen it within 30 minutes. Reopened within 2 minutes, it was only a restart and nothing is learned.
 
-                A Create ML boosted-tree classifier trains on those answers on this Mac (nothing leaves it). Until there are \(DeadweightModel.minExamples)+ answers with at least \(DeadweightModel.minPerClass) of each kind, \
+                From those answers RamClean learns where you draw the line on its rules of thumb, on this Mac (nothing leaves it). Until there are \(DeadweightModel.minExamples)+ answers with at least \(DeadweightModel.minPerClass) of each kind, \
                 RamClean uses rules of thumb; after that it blends the two. The newest fifth of your answers is held back to test the model, and the better it does than the rules of thumb, the more it counts (up to 85%).
 
                 Protections always win over the score: apps you're using, apps playing audio, terminals running commands (like Claude Code), busy work tools, and anything on your always-keep list are never suggested.
                 """).font(.callout)
-                Text("Features: " + FeatureVector.numericKeys.joined(separator: ", ") + ", app").font(.caption).foregroundStyle(.secondary)
+                Text("The rules look at how long an app has been idle, how much you use it and on how many days, whether it's playing audio, and your past answers about it. Apps you're building yourself aren't learned from unless you tap an answer.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Recent answers") {
                 if model.model.examples.isEmpty {

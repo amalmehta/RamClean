@@ -104,6 +104,7 @@ struct SetupView: View {
     private func refresh() async {
         trusted = AXIsProcessTrusted()
         alwaysOpen.refresh()
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return } // in tests, asking about notifications crashes
         notifications = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 

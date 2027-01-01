@@ -108,7 +108,8 @@ public final class SystemSampler {
 
     public init() {}
 
-    public func sample() -> SystemSnapshot {
+    /// `disk`: also read free space. Without it the disk figures are placeholders.
+    public func sample(disk: Bool = true) -> SystemSnapshot {
         let host = mach_host_self()
         var pageSize: vm_size_t = 0
         host_page_size(host, &pageSize)
@@ -137,9 +138,9 @@ public final class SystemSampler {
         size = MemoryLayout<xsw_usage>.size
         sysctlbyname("vm.swapusage", &swap, &size, nil, 0)
 
-        var diskTotal: Int64 = 0, diskFree: Int64 = 0
+        var diskTotal: Int64 = 1, diskFree: Int64 = 1
         var fs = statfs()
-        if statfs("/", &fs) == 0 {
+        if disk, statfs("/", &fs) == 0 {
             diskTotal = Int64(fs.f_blocks) * Int64(fs.f_bsize)
             let plain = Int64(fs.f_bavail) * Int64(fs.f_bsize)
             // Until the slow figure arrives this is plain free space, a little under Finder's.

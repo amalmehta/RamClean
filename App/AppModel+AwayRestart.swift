@@ -51,7 +51,7 @@ extension AppModel {
             try? await Task.sleep(for: .seconds(1))
             if !Self.runningApps(key).contains(where: { pids.contains($0.processIdentifier) }) {
                 habitStore.log(.restarted, key: key, name: a.group.name,
-                               detail: "while you were away, to free about \(Format.bytes(freed)) it had built up", at: Date())
+                               detail: "\(QuietWork.awayPrefix), to free about \(Format.bytes(freed)) it had built up", at: Date())
                 refreshEvents()
                 return true
             }

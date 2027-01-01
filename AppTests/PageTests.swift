@@ -49,6 +49,44 @@ final class PageTests: XCTestCase {
     func testModel() throws { try main(.model, shows: ["Your answers", "40", "Right on answers", "Recent answers"]) }
 
     func testMenuBarPanel() throws { try page("menu-bar", MenuBarView(), shows: ["Spotify", "Slack", "Quit all 2", "Quit any app", "Preview quit"]) }
+    /// With more builds than the limit, the panel can pause the newest ones, really stopping them.
+    func testMenuBarPausesBuilds() throws {
+        // Not changed here: that would start a real check, and pausing would reach this Mac's own builds.
+        let limit = Int(model.prefs.maxBuildsAtOnce)
+        var stand: [Process] = []
+        defer { for p in stand { kill(p.processIdentifier, SIGCONT); p.terminate() } }
+        for _ in 0..<(limit + 2) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sleep"); p.arguments = ["300"]
+            try p.run()
+            stand.append(p)
+            usleep(20_000) // so each has a later start time
+        }
+        let pids = stand.map(\.processIdentifier)
+        let jobs = pids.map { BuildJob(pid: $0, tool: "make", cpuPercent: 90) }
+        model.show(builds: Array(jobs.prefix(limit)))
+        XCTAssertEqual(model.extraBuilds, 0)
+        model.show(builds: jobs)
+        try page("menu-bar-builds", MenuBarView(), shows: ["Pause 2 builds over your limit of \(limit)"])
+
+        model.show(builds: jobs) // only these, whatever else is running
+        XCTAssertEqual(model.stopExtraBuilds(now: Date()).map(\.pid), Array(pids.dropFirst(limit)), "the oldest keep going")
+        XCTAssertEqual(pids.map(Self.isStopped), jobs.indices.map { $0 >= limit })
+        XCTAssertEqual(model.extraBuilds, 0)
+        try page("menu-bar-paused", MenuBarView(), shows: ["Resume 2 paused builds"])
+    }
+
+    private static func isStopped(_ pid: Int32) -> Bool {
+        var info = proc_bsdinfo()
+        // The kernel may take a moment to stop it.
+        for _ in 0..<50 {
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)) > 0 else { return false }
+            if info.pbi_status == UInt32(SSTOP) { return true }
+            usleep(10_000)
+        }
+        return false
+    }
+
     func testWhatToQuit() throws { try page("memory", AppRecommendations(panel: .memory), shows: ["Spotify", "Slack"]) }
     func testWhatToClear() throws {
         try page("disk", DiskRecommendations(), shows: ["Grew since", "webapp", "8.38 GB", "Where to win space", "Docker build cache", "npm cache"])

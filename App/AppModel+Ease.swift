@@ -13,8 +13,8 @@ extension AppModel {
         if !licensing.state().unlocksActions { effective.easeEnabled = false }
         guard effective.easeEnabled || !easeLedger.keys.isEmpty else { return }
         var ledger = easeLedger
-        let change = ledger.update(list, prefs: effective, now: now)
-        guard !change.isEmpty else { return }
+        let change = ledger.update(list, prefs: effective, loadPerCore: Ease.loadPerCore() ?? 0, now: now)
+        guard !change.isEmpty || ledger.backedOff != easeLedger.backedOff else { return }
         change.restore.forEach { Ease.restore($0) }
         change.slow.forEach { Ease.slow($0) }
         easeLedger = ledger

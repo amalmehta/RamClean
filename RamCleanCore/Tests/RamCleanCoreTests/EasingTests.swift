@@ -117,4 +117,33 @@ final class EasingTests: XCTestCase {
         XCTAssertFalse(Ease.slow(0), "0 would mean RamClean itself")
         XCTAssertFalse(Ease.slow(-1))
     }
+
+    func testBacksOffWhileTheMacIsOverloadedAndComesBackBelowTheLowerLine() {
+        var ledger = EaseLedger()
+        let hog = [app("Chrome", cpu: 150, pids: [10, 11])]
+        XCTAssertTrue(ledger.update(hog, prefs: on, loadPerCore: 2.0, now: now).isEmpty, "overloaded: nothing is eased")
+        XCTAssertTrue(ledger.backedOff)
+        XCTAssertTrue(ledger.update(hog, prefs: on, loadPerCore: 1.6, now: now).isEmpty, "still over the lower line")
+        XCTAssertEqual(ledger.update(hog, prefs: on, loadPerCore: 1.4, now: now).slow, [10, 11])
+        XCTAssertFalse(ledger.backedOff)
+        XCTAssertTrue(ledger.update(hog, prefs: on, loadPerCore: 1.9, now: now).isEmpty, "under the back-off line: stays eased")
+        let change = ledger.update(hog, prefs: on, loadPerCore: 3, now: now)
+        XCTAssertEqual(change.restore, [10, 11], "overloaded: eased apps get their speed back")
+        XCTAssertTrue(ledger.keys.isEmpty)
+        XCTAssertTrue(ledger.backedOff)
+    }
+
+    func testBackOffIsntSavedAndAnOldSavedLedgerStillLoads() throws {
+        var ledger = EaseLedger()
+        _ = ledger.update([app("Chrome", cpu: 150)], prefs: on, loadPerCore: 5, now: now)
+        XCTAssertFalse(try JSONDecoder().decode(EaseLedger.self, from: JSONEncoder().encode(ledger)).backedOff)
+        let old = Data(#"{"eased":{"Chrome":{"name":"Chrome","pids":[10,11],"since":0,"cpu":150}}}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(EaseLedger.self, from: old).allPIDs, [10, 11])
+    }
+
+    func testLoadPerCoreReadsSomethingSensible() throws {
+        let load = try XCTUnwrap(Ease.loadPerCore())
+        XCTAssertGreaterThanOrEqual(load, 0)
+        XCTAssertLessThan(load, 100_000)
+    }
 }

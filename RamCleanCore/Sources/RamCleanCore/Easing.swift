@@ -19,6 +19,14 @@ public enum Ease {
     public static func restore(_ pid: Int32) -> Bool {
         pid > 0 && setpriority(PRIO_DARWIN_PROCESS, id_t(pid), 0) == 0
     }
+
+    /// The 1-minute load average divided by the number of cores: how many things want each
+    /// core. Nil if macOS won't say.
+    public static func loadPerCore() -> Double? {
+        var load = [Double](repeating: 0, count: 1)
+        guard getloadavg(&load, 1) == 1 else { return nil }
+        return load[0] / Double(max(1, ProcessInfo.processInfo.activeProcessorCount))
+    }
 }
 
 /// Which apps are eased right now, and what to change after each check.
@@ -47,6 +55,16 @@ public struct EaseLedger: Codable, Equatable, Sendable {
 
     /// Eased apps by habit key.
     public private(set) var eased: [String: Entry] = [:]
+    /// True while the Mac is overloaded: nothing is eased then, since at background priority
+    /// an app would get almost no time at all and its sync or download would stall.
+    /// Not saved: it's worked out again at the first check.
+    public private(set) var backedOff = false
+    private enum CodingKeys: String, CodingKey { case eased }
+
+    /// Easing backs off when this many things want each core (1-minute load average per core)...
+    public static let backOffLoad = 2.0
+    /// ...and comes back once it's under this, so it doesn't flip at the line.
+    public static let resumeLoad = 1.5
 
     public init() {}
 
@@ -73,7 +91,12 @@ public struct EaseLedger: Codable, Equatable, Sendable {
     }
 
     /// Call once per check with every assessment. Returns what to do; the ledger is already updated.
-    public mutating func update(_ assessments: [Assessment], prefs: Preferences, now: Date) -> Change {
+    /// `loadPerCore` is `Ease.loadPerCore()`: at `backOffLoad` or more every eased app is restored
+    /// and none is eased, until it drops under `resumeLoad`.
+    public mutating func update(_ assessments: [Assessment], prefs: Preferences, loadPerCore: Double = 0, now: Date) -> Change {
+        backedOff = loadPerCore >= Self.backOffLoad || (backedOff && loadPerCore >= Self.resumeLoad)
+        var prefs = prefs
+        if backedOff { prefs.easeEnabled = false }
         var change = Change()
         var byKey: [String: Assessment] = [:]
         for a in assessments where a.group.kind == .app { byKey[a.group.habitKey] = a }

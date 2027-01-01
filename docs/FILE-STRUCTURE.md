@@ -37,7 +37,7 @@ RamClean/
 ├── RamCleanCore/                 All the logic, as a Swift package (swift test)
 │   ├── Package.swift
 │   ├── Sources/RamCleanCore/
-│   │   ├── ProcessSampler.swift  Per-process memory, CPU and terminal info (one sysctl list + libproc); paths reused between checks
+│   │   ├── ProcessSampler.swift  Per-process memory, CPU and terminal info (libproc); paths reused between checks
 │   │   ├── SystemSampler.swift   Memory, pressure, swap, CPU, disk (the costly free-space figure every 5 min)
 │   │   ├── CheckSchedule.swift   How often to check (relaxed while calm or away), timer tolerance, memory relief, when to retrain
 │   │   ├── ActiveWork.swift      Busy check: builds, Claude Code, audio, sleep assertions

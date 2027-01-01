@@ -37,11 +37,9 @@ public struct ProcessSnapshot: Sendable, Equatable {
 /// Reads every process this user owns. Processes owned by other users (root daemons) can't be
 /// read without privileges; they can't be quit by RamClean anyway.
 ///
-/// One `sysctl` lists them all with their parent, start time, short name and terminal flag, so
-/// each process costs one more call (its memory and CPU time) instead of two, and other users'
-/// processes, a third of the total, cost none. Back to back with asking about each pid, the read
-/// took about 10% less CPU (9.2 → 8.2 ms for 930 processes, 2026-12-31); the memory call that's
-/// left is most of it.
+/// Each pid is asked for its parent, start time and name (`proc_pidinfo`), then its memory and
+/// CPU time (`proc_pid_rusage`), which is most of the cost. Listing them all with one `sysctl`
+/// was tried and taken out: see `processList`.
 ///
 /// A process's path and name don't change while it runs, so they're read once and reused on
 /// later checks (by pid, start time and kernel name, which `exec` changes). Of about 1,100
@@ -82,26 +80,27 @@ public final class ProcessSampler {
         numer = UInt64(tb.numer); denom = UInt64(max(tb.denom, 1))
     }
 
-    /// Every process of this user, in a buffer the caller frees. Sized from the last check's count;
-    /// asks the kernel how much is needed the first time, or when the list has outgrown that.
-    private func processList() -> (list: UnsafeMutablePointer<kinfo_proc>, count: Int)? {
-        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_UID, Int32(bitPattern: getuid())]
-        let stride = MemoryLayout<kinfo_proc>.stride
-        var capacity = lastCount > 0 ? lastCount + 128 : 0
+    /// Every pid on the Mac. `proc_listallpids`, not `sysctl(KERN_PROC)`: the sysctl hands back the
+    /// parent, start time and name in the same call and was a tenth cheaper, but on a Mac with
+    /// processes stuck mid-exit it didn't return at all (2026-12-31: no answer after 8 s, and 15
+    /// and 34 minutes in two test runs, while this call took 1 ms), and a check that never returns
+    /// stops every later check.
+    private func processList() -> [pid_t]? {
+        var capacity = lastCount > 0 ? lastCount + 256 : 0
         for _ in 0..<4 {
             if capacity == 0 {
-                var needed = 0
-                guard sysctl(&mib, 4, nil, &needed, nil, 0) == 0, needed > 0 else { return nil }
-                capacity = needed / stride + 128
+                let estimate = proc_listallpids(nil, 0)
+                guard estimate > 0 else { return nil }
+                capacity = Int(estimate) + 256
             }
-            let list = UnsafeMutablePointer<kinfo_proc>.allocate(capacity: capacity)
-            var length = capacity * stride
-            let ok = sysctl(&mib, 4, list, &length, nil, 0) == 0
-            // A full buffer may have been cut short, whatever the result says.
-            if ok, length / stride < capacity { return (list, length / stride) }
-            let tooSmall = ok || errno == ENOMEM
-            list.deallocate()
-            guard tooSmall else { return nil }
+            var pids = [pid_t](repeating: 0, count: capacity)
+            let count = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
+            guard count > 0 else { return nil }
+            // A full buffer may have been cut short.
+            if Int(count) < capacity {
+                pids.removeLast(capacity - Int(count))
+                return pids
+            }
             capacity = 0
         }
         return nil
@@ -113,8 +112,8 @@ public final class ProcessSampler {
         let wallNow = Date().timeIntervalSince1970
         lastSampleNs = now
 
-        guard let (list, count) = processList() else { return [] }
-        defer { list.deallocate() }
+        guard let pids = processList() else { return [] }
+        let count = pids.count
         lastCount = count
 
         var result: [ProcessSnapshot] = []
@@ -126,16 +125,16 @@ public final class ProcessSampler {
         var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
 
         freshReads = 0
-        for i in 0..<count {
-            let entry = list + i
-            let pid = entry.pointee.kp_proc.p_pid
-            guard pid > 0 else { continue }
+        for pid in pids where pid > 0 {
             let prev = known[pid]
             if let k = prev, let snapshot = k.resting, Double(now - k.readNs) / 1e9 < Self.restingInterval - 1 {
                 marks[pid] = k
                 result.append(snapshot)
                 continue
             }
+            // Fails for other people's processes, which is how they're left out.
+            var bsd = proc_bsdinfo()
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, bsdSize) == bsdSize else { continue }
             freshReads += 1
 
             var ru = rusage_info_v4()
@@ -146,11 +145,10 @@ public final class ProcessSampler {
             }
             guard rc == 0 else { continue }
 
-            let rawName: RawName = withUnsafeBytes(of: &entry.pointee.kp_proc.p_comm) {
+            let rawName: RawName = withUnsafeBytes(of: &bsd.pbi_comm) {
                 ($0.loadUnaligned(as: UInt64.self), $0.loadUnaligned(fromByteOffset: 8, as: UInt64.self))
             }
-            let started = entry.pointee.kp_proc.p_un.__p_starttime
-            let start = UInt64(started.tv_sec) &* 1_000_000 &+ UInt64(started.tv_usec)
+            let start = bsd.pbi_start_tvsec &* 1_000_000 &+ bsd.pbi_start_tvusec
             let same = prev.map { $0.start == start && $0.rawName == rawName } ?? false
             let name: String, path: String, bundle: String?, isService: Bool
             if same, let prev {
@@ -159,14 +157,8 @@ public final class ProcessSampler {
                 lookups += 1
                 let plen = proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count))
                 path = plen > 0 ? String(cString: pathBuf) : ""
-                // The long name (32 bytes) comes from libproc, once per process.
-                var bsd = proc_bsdinfo()
-                var n = ""
-                if proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, bsdSize) == bsdSize {
-                    n = Self.string(from: &bsd.pbi_name)
-                    if n.isEmpty { n = Self.string(from: &bsd.pbi_comm) }
-                }
-                if n.isEmpty { n = Self.string(from: &entry.pointee.kp_proc.p_comm) }
+                var n = Self.string(from: &bsd.pbi_name)
+                if n.isEmpty { n = Self.string(from: &bsd.pbi_comm) }
                 name = n
                 bundle = AppGrouper.bundlePath(for: path)
                 isService = bundle == nil && Self.isSystemPath(path)
@@ -177,14 +169,14 @@ public final class ProcessSampler {
             if elapsed > 0, let prev, prev.start == start, cpuNs >= prev.cpuNs {
                 cpuPercent = Double(cpuNs - prev.cpuNs) / Double(max(now - prev.readNs, 1)) * 100
             } else if elapsed > 0 {
-                let age = wallNow - (Double(started.tv_sec) + Double(started.tv_usec) / 1_000_000)
+                let age = wallNow - (Double(bsd.pbi_start_tvsec) + Double(bsd.pbi_start_tvusec) / 1_000_000)
                 if age >= 0.5, age <= Double(elapsed) / 1e9 + 1 { cpuPercent = Double(cpuNs) / 1e9 / age * 100 }
             }
             let snapshot = ProcessSnapshot(
-                pid: pid, ppid: entry.pointee.kp_eproc.e_ppid, uid: entry.pointee.kp_eproc.e_ucred.cr_uid,
+                pid: pid, ppid: Int32(bsd.pbi_ppid), uid: bsd.pbi_uid,
                 name: name, path: path, bundlePath: bundle,
                 footprintBytes: ru.ri_phys_footprint, cpuPercent: cpuPercent,
-                hasTTY: (entry.pointee.kp_proc.p_flag & P_CONTROLT) != 0
+                hasTTY: (bsd.pbi_flags & 0x2) != 0 // PROC_FLAG_CONTROLT
             )
             // Not on its first reading, which has no CPU figure to keep yet.
             let rests = same && elapsed > 0 && !snapshot.hasTTY && isService

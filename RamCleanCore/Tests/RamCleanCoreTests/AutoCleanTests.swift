@@ -262,4 +262,37 @@ final class AutoCleanTests: XCTestCase {
         XCTAssertEqual(undo?.notice.body, "Made room for Xcode. Quit Slack (idle, marked deadweight).")
         XCTAssertEqual(undo?.undo.apps, ["slack"])
     }
+
+    // MARK: Fewer questions while it cleans by itself
+
+    func testNoQuitQuestionForAnAppTheSweepWillTake() {
+        var prefs = Preferences()
+        let tight = system(used: 90)
+        let big = assessment("Slack", mb: 900, idle: 30)
+        func pick(_ list: [Assessment], _ s: SystemSnapshot) -> String? {
+            SuggestionPolicy(prefs: prefs).pick(from: list, system: s, lastNotified: [:], lastAnyNotification: nil, now: now)?.group.name
+        }
+        XCTAssertEqual(pick([big], tight), "Slack", "automatic clean off: asked as before")
+        prefs.autoCleanEnabled = true
+        XCTAssertNil(pick([big], tight), "the sweep quits it at an hour idle, so no question")
+        XCTAssertEqual(pick([big], system(used: 90, pressure: .warning)), "Slack", "macOS says memory is short: ask now")
+        XCTAssertEqual(pick([big], system(used: 50, pressure: .critical)), "Slack")
+    }
+
+    func testStillAsksAboutWhatTheSweepNeverTakes() {
+        var prefs = Preferences(); prefs.autoCleanEnabled = true
+        let policy = SuggestionPolicy(prefs: prefs)
+        let calm = system(used: 50)
+        // A small app burning CPU: under the sweep's size floor, so nothing else would deal with it.
+        var smallHog = assessment("Widget", mb: 120, idle: 30); smallHog.cpuAverage = 90
+        XCTAssertEqual(policy.pick(from: [smallHog], system: calm, lastNotified: [:], lastAnyNotification: nil, now: now)?.group.name, "Widget")
+        XCTAssertFalse(policy.leftToAutoClean(smallHog, system: calm))
+        // A big one burning CPU is the sweep's to take.
+        var bigHog = assessment("Chrome", mb: 2000, idle: 30); bigHog.cpuAverage = 90
+        XCTAssertNil(policy.pick(from: [bigHog], system: calm, lastNotified: [:], lastAnyNotification: nil, now: now))
+        // A menu bar app (when those are included) is never swept, so it's still asked about.
+        let menu = assessment("Helper", mb: 900, idle: 30, kind: .menuBar)
+        XCTAssertFalse(policy.leftToAutoClean(menu, system: calm))
+        XCTAssertEqual(policy.pick(from: [menu], system: system(used: 90), lastNotified: [:], lastAnyNotification: nil, now: now)?.group.name, "Helper")
+    }
 }

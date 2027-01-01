@@ -44,12 +44,15 @@ public struct Assessor {
 
     public func assess(_ groups: [AppGroup], stats: (String) -> HabitStats,
                        score: (FeatureVector) -> (value: Double, usedModel: Bool)) -> [Assessment] {
-        groups.map { g in
+        let calendar = Calendar.current
+        let hour = Double(calendar.component(.hour, from: now)), weekend = calendar.isDateInWeekend(now)
+        return groups.map { g in
             let s = stats(g.habitKey)
             let cpu = cpuAverages[g.id] ?? (g.cpuPercent + g.hostedCPUPercent)
             let work = activeWork[g.id]
             let playing = work == .playingAudio || g.pids.contains(where: audioPIDs.contains)
-            let f = FeatureVector.make(group: g, stats: s, cpuAverage: cpu, playingAudio: playing, now: now)
+            let f = FeatureVector.make(group: g, stats: s, cpuAverage: cpu, playingAudio: playing,
+                                       hourOfDay: hour, isWeekend: weekend)
             let ctx = ProtectionContext(prefs: prefs, frontmostKey: frontmostKey, selfBundleID: selfBundleID,
                                         activeWork: work, cpuAverage: cpu, minutesSinceActive: s.minutesSinceActive,
                                         everActive: s.everActive)
@@ -144,16 +147,19 @@ public struct CPUHistory {
     public init(window: Int = 12) { self.window = window }
 
     public mutating func record(_ groups: [AppGroup], now: Date = Date()) -> [String: Double] {
-        var seen = Set<String>()
+        // Each group's readings are moved to the new table and changed in place there. Changing a
+        // copy while the old table still held it copied every array on every check.
+        var next: [String: [(at: Date, cpu: Double)]] = [:], averages: [String: Double] = [:]
+        next.reserveCapacity(groups.count); averages.reserveCapacity(groups.count)
         for g in groups {
-            seen.insert(g.id)
-            var s = samples[g.id] ?? []
+            var s = samples.removeValue(forKey: g.id) ?? next.removeValue(forKey: g.id) ?? []
             s.removeAll { now.timeIntervalSince($0.at) > Self.maxAge }
             s.append((now, g.cpuPercent + g.hostedCPUPercent))
             if s.count > window { s.removeFirst(s.count - window) }
-            samples[g.id] = s
+            averages[g.id] = s.reduce(0) { $0 + $1.cpu } / Double(s.count)
+            next[g.id] = s
         }
-        samples = samples.filter { seen.contains($0.key) }
-        return samples.mapValues { $0.reduce(0) { $0 + $1.cpu } / Double($0.count) }
+        samples = next
+        return averages
     }
 }

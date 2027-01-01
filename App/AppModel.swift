@@ -116,10 +116,11 @@ final class AppModel: ObservableObject {
     /// The last home-folder walk (used when Spotlight isn't indexing it) and simulator list, via scan-memory.json.
     let scanMemory: ScanMemory
 
-    private let processSampler = ProcessSampler()
-    private let systemSampler = SystemSampler()
+    private var processSampler = ProcessSampler()
+    private let runningApps = RunningAppList()
+    private var systemSampler = SystemSampler()
     /// Lives on `samplingQueue` with the samplers.
-    private let activeWork = ActiveWorkTracker()
+    private var activeWork = ActiveWorkTracker()
     /// The builds working in the last check, for the "too many builds at once" alert.
     private var builds: [BuildJob] = []
     /// Builds RamClean has paused and owes a restart; saved so a crash can't leave them stopped.
@@ -140,10 +141,13 @@ final class AppModel: ObservableObject {
     /// Utility, not background: on a Mac with every core busy, macOS gives background work almost
     /// no time, so a check took minutes and no alert went out exactly when one was due
     /// (2026-12-31, under 7 builds). A check is short, so the higher priority costs little.
-    private let samplingQueue = DispatchQueue(label: "com.amalmehta.RamClean.sampling", qos: .utility)
-    private var sampling = false
+    private var samplingQueue = AppModel.makeSamplingQueue()
+    private static func makeSamplingQueue() -> DispatchQueue { DispatchQueue(label: "com.amalmehta.RamClean.sampling", qos: .utility) }
+    /// One check at a time, and a check that never comes back is given up on (`CheckGuard`).
+    private var checkGuard = CheckGuard()
     /// Read on `samplingQueue`: audio changes are pushed to us, sleep assertions read once a minute.
-    private let audio = AudioMonitor(), assertions = AssertionCache()
+    private let audio = AudioMonitor()
+    private var assertions = AssertionCache()
     /// Checking one last time that an app isn't busy before suggesting it.
     private var confirming = false
     /// Held for as long as RamClean runs.
@@ -359,20 +363,29 @@ final class AppModel: ObservableObject {
     // MARK: - Sampling
 
     /// Samples on `samplingQueue`, then judges the results on the main thread. A check that
-    /// arrives while one is still sampling is skipped.
+    /// arrives while one is still sampling is skipped, unless that one has been gone so long it
+    /// must be stuck: then it's left behind and this one reads with everything new, since the
+    /// stuck one may be holding any of the old readers or their queue.
     func tick() {
-        guard !sampling else { return }
-        sampling = true
-        let running = NSWorkspace.shared.runningApplications.map {
-            RunningAppInfo(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier, name: $0.localizedName ?? "",
-                           bundlePath: $0.bundleURL?.path, isRegular: $0.activationPolicy == .regular)
+        let check: Int
+        switch checkGuard.start(uptime: ProcessInfo.processInfo.systemUptime) {
+        case .wait: return
+        case .go(let id): check = id
+        case .replace(let id):
+            check = id
+            Self.checkLog.error("A check didn't come back; starting again without it (\(self.checkGuard.givenUp, privacy: .public) so far, next wait \(Int(self.checkGuard.wait), privacy: .public) s)")
+            samplingQueue = Self.makeSamplingQueue()
+            systemSampler = SystemSampler(); processSampler = ProcessSampler()
+            activeWork = ActiveWorkTracker(); assertions = AssertionCache()
         }
+        let running = runningApps.list()
         if backgroundApps.note(running.filter { !$0.isRegular }.compactMap(\.bundleID), at: Date()) {
             backgroundApps.save(to: dataDirectory.appendingPathComponent("background-apps.json"))
         }
         let systemSampler = systemSampler, processSampler = processSampler, activeWork = activeWork, audioMonitor = audio, assertions = assertions
         let pausedPIDs = Set(pausedBuilds.map(\.pid))
         samplingQueue.async {
+            audioMonitor.warm() // answers while the processes are read
             let snapshot = systemSampler.sample()
             let tree = ProcessTree(processSampler.sample())
             let groups = AppGrouper.group(tree, apps: running)
@@ -386,6 +399,7 @@ final class AppModel: ObservableObject {
             let busy = found
             let builds = BuildLoad.builds(in: tree)
             Task { @MainActor in
+                guard self.checkGuard.finish(check) else { return } // given up on: this is old
                 self.builds = builds
                 self.tendPausedBuilds()
                 self.assess(snapshot, groups, audio: audio, busy: busy)
@@ -404,7 +418,6 @@ final class AppModel: ObservableObject {
     }
 
     private func assess(_ snapshot: SystemSnapshot, _ groups: [AppGroup], audio: Set<Int32>, busy: [String: ActiveWorkReason]) {
-        sampling = false
         let now = Date()
         creditForeground(now: now)
         let averages = cpuHistory.record(groups, now: now)
@@ -419,7 +432,9 @@ final class AppModel: ObservableObject {
         live.note(snapshot)
         setCalm(CheckSchedule.isCalm(snapshot, prefs: prefs))
         assessments = result
-        for a in result { lastAssessed[a.group.habitKey] = a }
+        // Only Dock apps: a quit is learned from only for those, and every other group (hundreds of
+        // background processes) was copied in on each check and never taken out.
+        for a in result where a.group.kind == .app { lastAssessed[a.group.habitKey] = a }
         // A "Quit?" already on screen is wrong once the app gets busy: take it back.
         let busyKeys = result.compactMap { a -> String? in
             guard case .protected(.busy) = a.verdict, lastNotified[a.group.habitKey] != nil else { return nil }
@@ -674,6 +689,7 @@ final class AppModel: ObservableObject {
     }
 
     private static let log = Logger(subsystem: "com.amalmehta.RamClean", category: "notifications")
+    private static let checkLog = Logger(subsystem: "com.amalmehta.RamClean", category: "checks")
 
     func handle(_ action: Notifier.Action, info: [AnyHashable: Any]) {
         // Kept by macOS for a few days (`log show`): almost no suggestion is answered from its own
@@ -1205,16 +1221,115 @@ final class AppModel: ObservableObject {
     }
 }
 
+/// The running apps as plain values for grouping. AppKit forgets what it knows about every app
+/// each time the run loop turns, so reading even one detail of each of 103 apps on every check
+/// took 14 ms on the main thread (2026-12-31). The list is kept instead: macOS says which apps
+/// opened and closed, and only those are read. Everything is read again once a minute
+/// (`RunningAppCache.refreshEvery`), which is how an app that gains or loses its Dock icon while
+/// running is noticed.
+@MainActor
+final class RunningAppList {
+    private var cache = RunningAppCache()
+    private var watch: NSKeyValueObservation?
+
+    init() {
+        watch = NSWorkspace.shared.observe(\.runningApplications, options: [.new, .old]) { [weak self] _, change in
+            let kind = change.kind, added = change.newValue ?? [], gone = change.oldValue ?? []
+            // AppKit sends these on the main thread; anything else just asks for a full read.
+            guard Thread.isMainThread else {
+                Task { @MainActor in self?.cache.invalidate() }
+                return
+            }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                switch kind {
+                case .insertion: for app in added { self.cache.add(Self.info(app)) }
+                case .removal: for app in gone { self.cache.remove(pid: app.processIdentifier) }
+                default: self.cache.invalidate()
+                }
+            }
+        }
+    }
+
+    func list(now: Date = Date()) -> [RunningAppInfo] {
+        if cache.needsRefresh(now: now) {
+            cache.replace(NSWorkspace.shared.runningApplications.map(Self.info), now: now)
+        }
+        return cache.apps
+    }
+
+    private static func info(_ app: NSRunningApplication) -> RunningAppInfo {
+        RunningAppInfo(pid: app.processIdentifier, bundleID: app.bundleIdentifier, name: app.localizedName ?? "",
+                       bundlePath: app.bundleURL?.path, isRegular: app.activationPolicy == .regular)
+    }
+}
+
 /// What the menu bar item shows. Changes only when that does.
+///
+/// SwiftUI builds the item and draws its icon. The percentage is written straight onto the item's
+/// button: having SwiftUI redraw its label for each new number cost 7–9 ms on the main thread, and
+/// setting the button's title costs about 4.5 (2026-12-31). SwiftUI clears that title whenever it
+/// redraws the label (the icon changing, say), so the title is watched and put back. If the button
+/// can't be found, SwiftUI draws the number as it always did.
 @MainActor
 final class MenuBarStatus: ObservableObject {
-    @Published private(set) var percent = 0
+    /// Not published: when the button shows it, SwiftUI has nothing to redraw.
+    private(set) var percent = 0
     @Published private(set) var tight = false
+    /// True while the number is written on the button, so the label leaves it out.
+    @Published private(set) var writesNumber = false
+
+    private weak var button: NSStatusBarButton?
+    private var watch: NSKeyValueObservation?
+
+    var text: String { "\(percent)%" }
 
     func update(_ s: SystemSnapshot) {
         let p = Int(s.memoryUsedFraction * 100), t = s.pressure != .normal
-        if p != percent { percent = p }
+        if button == nil { adopt() }
+        if p != percent {
+            if !writesNumber { objectWillChange.send() }
+            percent = p
+        }
         if t != tight { tight = t }
+        write()
+    }
+
+    private static let digits = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+
+    /// Finds the button SwiftUI made for the menu bar item and takes over its text.
+    func adopt() {
+        guard button == nil else { return }
+        func find(_ view: NSView?) -> NSStatusBarButton? {
+            guard let view else { return nil }
+            if let found = view as? NSStatusBarButton { return found }
+            for sub in view.subviews { if let found = find(sub) { return found } }
+            return nil
+        }
+        let found = NSApp.windows.lazy.filter { $0.className.contains("StatusBar") }.compactMap { find($0.contentView) }.first
+        guard let found else {
+            watch = nil
+            if writesNumber { writesNumber = false }   // the button went away: SwiftUI draws the number again
+            return
+        }
+        button = found
+        found.imagePosition = .imageLeading
+        found.font = Self.digits
+        watch = found.observe(\.title) { [weak self] _, _ in
+            // SwiftUI just redrew its label and cleared the number. Put it back once it's finished.
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.write() } }
+        }
+        writesNumber = true
+        write()
+    }
+
+    private func write() {
+        guard let button else { return }
+        let wanted = text
+        // SwiftUI puts its own font back when it redraws the label, and the item then changes width
+        // with the digits (67-70 points seen, 2026-12-31).
+        if button.font != Self.digits { button.font = Self.digits }
+        if button.title != wanted { button.title = wanted }
     }
 }
 

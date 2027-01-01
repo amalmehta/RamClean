@@ -97,10 +97,13 @@ struct MenuBarLabel: View {
     var body: some View {
         HStack(spacing: 3) {
             Image(systemName: status.tight ? "memorychip.fill" : "memorychip")
-            Text("\(status.percent)%").monospacedDigit()
+            // Normally the number is written on the item's button (see MenuBarStatus); this is the fallback.
+            if !status.writesNumber { Text(status.text).monospacedDigit() }
         }
         // The menu bar item is always alive, so it lends the model a way to open the window.
         .onAppear {
+            // The item's button exists once the label is on screen.
+            DispatchQueue.main.async { status.adopt() }
             let model = AppModel.shared
             model.openMainWindow = { openWindow(id: "main") }
             model.openSettings = { openSettings() }

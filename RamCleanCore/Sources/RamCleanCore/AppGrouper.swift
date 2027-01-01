@@ -102,57 +102,80 @@ public enum AppGrouper {
             if let p = app.bundlePath, appByPath[p] == nil || app.isRegular { appByPath[p] = app }
         }
 
-        var groups: [String: AppGroup] = [:]
-        var keyByPID: [Int32: String] = [:]
-        keyByPID.reserveCapacity(processes.count)
+        // Each process is filed with one dictionary lookup, and a group's id is only built when the
+        // group is new: looking the group up four times by a freshly built "proc:name" string, and
+        // finding every process's bundle again, was about half the grouping time (5.5 → 3.0 ms for
+        // 930 processes, back to back, 2026-12-31).
+        var groups: [AppGroup] = []
+        var byPath: [String: Int] = [:], byName: [String: Int] = [:], byCommand: [String: Int] = [:]
+        var groupOfProcess = [Int](repeating: 0, count: processes.count)
 
-        for proc in processes {
-            let bundle = bundlePath(for: proc.path)
-            let key: String
+        for (i, proc) in processes.enumerated() {
+            let bundle = proc.bundlePath
             var kind: GroupKind
             var info: RunningAppInfo?
+            let found: Int?
+            // Where a new group is filed: 0 by path (or "pid:…"), 1 by command name, 2 by process name.
+            let filedBy: Int
+            var key: String?
             if let app = appByPID[proc.pid] {
-                key = app.bundlePath ?? "pid:\(proc.pid)"; info = app; kind = app.isRegular ? .app : .menuBar
+                let k = app.bundlePath ?? "pid:\(proc.pid)"
+                key = k; info = app; kind = app.isRegular ? .app : .menuBar
+                found = byPath[k]; filedBy = 0
             } else if let bundle, let app = appByPath[bundle] {
-                key = bundle; info = app; kind = app.isRegular ? .app : .menuBar
+                info = app; kind = app.isRegular ? .app : .menuBar
+                found = byPath[bundle]; filedBy = 0
             } else if proc.hasTTY {
-                key = "cli:\(proc.name)"; kind = .commandLine
+                kind = .commandLine
+                found = byCommand[proc.name]; filedBy = 1
             } else if let bundle {
-                key = bundle; kind = .background
+                kind = .background
+                found = byPath[bundle]; filedBy = 0
             } else {
-                key = "proc:\(proc.name)"; kind = .background
+                kind = .background
+                found = byName[proc.name]; filedBy = 2
             }
-            keyByPID[proc.pid] = key
 
-            if groups[key] == nil {
-                groups[key] = AppGroup(
-                    id: key, kind: kind,
+            let g: Int
+            if let found {
+                g = found
+            } else {
+                g = groups.count
+                let id: String
+                switch filedBy {
+                case 0: id = key ?? bundle!; byPath[id] = g
+                case 1: id = "cli:\(proc.name)"; byCommand[proc.name] = g
+                default: id = "proc:\(proc.name)"; byName[proc.name] = g
+                }
+                groups.append(AppGroup(
+                    id: id, kind: kind,
                     name: AppKey.name(info?.name ?? (bundle.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension } ?? proc.name),
                                       bundleID: info?.bundleID, bundlePath: info?.bundlePath ?? bundle),
                     bundleID: info?.bundleID, bundlePath: info?.bundlePath ?? bundle,
                     mainPID: info?.pid, pids: [], memoryBytes: 0, cpuPercent: 0,
-                    hostedCommands: [], hostedCPUPercent: 0)
+                    hostedCommands: [], hostedCPUPercent: 0))
             }
-            // Mutate in place: copying the group out and back would copy its pid list every time.
-            groups[key]!.pids.append(proc.pid)
-            groups[key]!.memoryBytes += proc.footprintBytes
-            groups[key]!.cpuPercent += proc.cpuPercent
+            groupOfProcess[i] = g
+            groups[g].pids.append(proc.pid)
+            groups[g].memoryBytes += proc.footprintBytes
+            groups[g].cpuPercent += proc.cpuPercent
         }
 
         // Attach terminal work to the app that hosts it: Terminal → login → zsh → claude.
         for proc in processes where proc.hasTTY && !shells.contains(proc.name) {
             var cursor = proc.ppid
             for _ in 0..<32 {
-                guard cursor > 1, let parent = tree.index(cursor).map({ processes[$0] }) else { break }
-                if let key = keyByPID[parent.pid], let host = groups[key], host.kind == .app || host.kind == .menuBar {
-                    if !host.hostedCommands.contains(proc.name) { groups[key]!.hostedCommands.append(proc.name) }
-                    groups[key]!.hostedCPUPercent += proc.cpuPercent
+                guard cursor > 1, let parent = tree.index(cursor) else { break }
+                let g = groupOfProcess[parent]
+                if groups[g].kind == .app || groups[g].kind == .menuBar {
+                    if !groups[g].hostedCommands.contains(proc.name) { groups[g].hostedCommands.append(proc.name) }
+                    groups[g].hostedCPUPercent += proc.cpuPercent
                     break
                 }
-                cursor = parent.ppid
+                cursor = processes[parent].ppid
             }
         }
 
-        return groups.values.sorted { $0.memoryBytes > $1.memoryBytes }
+        return groups.sorted { $0.memoryBytes > $1.memoryBytes }
     }
 }

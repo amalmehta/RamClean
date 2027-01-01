@@ -116,7 +116,7 @@ flowchart TD
     SPOT --> BULK
 ```
 
-**Memory footprint and CPU from time deltas.** A process's *physical footprint* is the memory macOS counts against it, the same "Memory" number Activity Monitor shows. RamClean reads it with `proc_pid_rusage`, along with the total CPU time the process has used. CPU % is how much that CPU time grew since the last sample, divided by the wall-clock time between samples. A process that started since the last sample gets its average over its short life, so a new compile step doesn't read as idle. A process's path and name are read once and reused on later checks, as long as its pid, start time and kernel name match (an `exec` changes the name). Lives in `RamCleanCore/Sources/RamCleanCore/ProcessSampler.swift`.
+**Memory footprint and CPU from time deltas.** A process's *physical footprint* is the memory macOS counts against it, the same "Memory" number Activity Monitor shows. RamClean lists every pid (`proc_listallpids`), asks each for its parent, start time and name (`proc_pidinfo`), then reads its footprint with `proc_pid_rusage`, along with the total CPU time the process has used. CPU % is how much that CPU time grew since the last sample, divided by the wall-clock time between samples. A process that started since the last sample gets its average over its short life, so a new compile step doesn't read as idle. A process's path and name are read once and reused on later checks, as long as its pid, start time and kernel name match (an `exec` changes the name). Lives in `RamCleanCore/Sources/RamCleanCore/ProcessSampler.swift`.
 
 $$\text{cpu\%} = \frac{\Delta t_{\text{cpu}}}{\Delta t_{\text{wall}}} \times 100$$
 

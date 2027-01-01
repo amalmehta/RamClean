@@ -32,6 +32,14 @@ public struct FeatureVector: Codable, Equatable, Sendable {
 
     public static func make(group: AppGroup, stats: HabitStats, cpuAverage: Double, playingAudio: Bool,
                             now: Date, calendar: Calendar = .current) -> FeatureVector {
+        make(group: group, stats: stats, cpuAverage: cpuAverage, playingAudio: playingAudio,
+             hourOfDay: Double(calendar.component(.hour, from: now)), isWeekend: calendar.isDateInWeekend(now))
+    }
+
+    /// With the hour and weekend already worked out: they're the same for every app in a check,
+    /// and asking the calendar for each of 400 groups was most of the judging time (2026-12-31).
+    public static func make(group: AppGroup, stats: HabitStats, cpuAverage: Double, playingAudio: Bool,
+                            hourOfDay: Double, isWeekend: Bool) -> FeatureVector {
         FeatureVector(
             bundleID: group.habitKey,
             memoryMB: group.memoryMB,
@@ -41,8 +49,8 @@ public struct FeatureVector: Codable, Equatable, Sendable {
             avgDailyMinutes14d: stats.avgDailyMinutes14d,
             daysUsed14d: Double(stats.daysUsed14d),
             launches7d: Double(stats.launches7d),
-            hourOfDay: Double(calendar.component(.hour, from: now)),
-            isWeekend: calendar.isDateInWeekend(now) ? 1 : 0,
+            hourOfDay: hourOfDay,
+            isWeekend: isWeekend ? 1 : 0,
             playingAudio: playingAudio ? 1 : 0,
             timesKept: Double(stats.timesKept + stats.regrets),
             timesQuit: Double(stats.timesQuit))

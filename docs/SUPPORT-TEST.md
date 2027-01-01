@@ -90,7 +90,7 @@ Edit these into your own words before posting. Check each place's current rules 
 
 **Title:** Show HN: RamClean – a Mac menu bar app that learns which idle apps to quit
 
-> RamClean watches memory, CPU and disk from the menu bar. When memory is tight it suggests one idle app to quit, and learns from your Quit and Keep answers with a small Create ML model trained on your Mac.
+> RamClean watches memory, CPU and disk from the menu bar. When memory is tight it suggests one idle app to quit, and learns from your Quit and Keep answers with a small model trained on your Mac.
 >
 > The part I cared most about was not being wrong in annoying ways. It never suggests the app in front, anything playing audio, a terminal running a command (including an idle Claude Code session), or a busy build tool. Apps get a polite quit first, so they can save. Disk suggestions only go to the Trash.
 >

@@ -1,6 +1,5 @@
 import XCTest
 @testable import RamCleanCore
-@testable import RamCleanTraining
 
 /// Restarts aren't answers, the model earns its weight, ignored suggestions space out, memory
 /// alerts wait for pressure, the log is tidied and Undo survives a restart.
@@ -104,23 +103,35 @@ final class SmarterLearningTests: XCTestCase {
         XCTAssertEqual(ModelCheck.weight(answers: 8, check: nil), 0.2, accuracy: 1e-9)
     }
 
-    func testTheRarerAnswerCountsAsMuchAsTheCommonOne() {
-        let rows = (0..<60).map { row("q\($0)", at: t0) } + (0..<10).map { row("k\($0)", .keep, at: t0) }
-        let b = ModelCheck.balanced(rows)
-        XCTAssertEqual(b.filter { $0.label == .keep }.count, 60)
-        XCTAssertEqual(b.filter { $0.label == .deadweight }.count, 60)
-        XCTAssertEqual(ModelCheck.balanced(Array(rows.prefix(61))).count, 60 + 8, "repeated at most 8 times")
-        XCTAssertEqual(ModelCheck.balanced(Array(rows.prefix(60))).count, 60)
+    func testTheRarerAnswerCountsAsMuchAsTheCommonOne() throws {
+        // Ten times as many quits: an app right between the two kinds still comes out even.
+        let few = (0..<10).map { _ in row("q", at: t0, idle: 600, avg: 1) } + (0..<10).map { _ in row("k", .keep, at: t0, idle: 30, avg: 60) }
+        let many = few + (0..<90).map { _ in row("q", at: t0, idle: 600, avg: 1) }
+        for rows in [few, many] {
+            let m = try XCTUnwrap(UsageModel.fit(rows))
+            let quit = m.probability(rows[0].features), keep = m.probability(rows[10].features)
+            XCTAssertGreaterThan(quit, 0.85)
+            XCTAssertLessThan(keep, 0.15)
+            XCTAssertEqual(quit + keep, 1, accuracy: 0.1)
+        }
+        XCTAssertNil(UsageModel.fit(Array(few.prefix(10))), "only one kind of answer")
+    }
+
+    func testTheModelMovesTheLineButNeverTurnsTheRulesAround() throws {
+        // Answers that go against the rules: kept when idle, quit when busy.
+        let rows = (0..<10).map { _ in row("q", at: t0, idle: 20, avg: 60) } + (0..<10).map { _ in row("k", .keep, at: t0, idle: 900, avg: 1) }
+        let m = try XCTUnwrap(UsageModel.fit(rows))
+        XCTAssertGreaterThanOrEqual(m.probability(rows[10].features), m.probability(rows[0].features))
     }
 
     func testTrainingReportsHowItDidAndSavesIt() throws {
         let model = DeadweightModel(directory: dir)
-        // You always quit one app and always keep another, whatever the numbers say.
+        // You quit sooner than the rules would: after an hour or so, not half a day.
         for i in 0..<20 {
-            model.add(row("quit.me", at: at(Double(i) * 60), idle: 30, avg: 60))
-            model.add(row("keep.me", .keep, at: at(Double(i) * 60), idle: 600, avg: 1))
+            model.add(row("quit.me", at: at(Double(i) * 60), idle: 45, avg: 1))
+            model.add(row("keep.me", .keep, at: at(Double(i) * 60), idle: 16, avg: 1))
         }
-        let s = Trainer.train(model)
+        let s = model.train()
         let check = try XCTUnwrap(s.check, s.message)
         XCTAssertEqual(check.tested, 8)
         XCTAssertGreaterThan(check.model, check.rules)
@@ -316,6 +327,50 @@ final class DecisionTests: XCTestCase {
         XCTAssertNil(QuitRisk.reason(unsaved: false, front: false))
         XCTAssertTrue(QuitRisk.reason(unsaved: true, front: false)!.contains("unsaved"))
         XCTAssertTrue(QuitRisk.reason(unsaved: false, front: true)!.contains("using it"))
+    }
+
+    func testQuittingAProtectedAppWarnsOnlyAboutWorkItWouldStop() {
+        func ask(_ p: ProtectionReason, unsaved: Bool = false) -> String? { QuitRisk.reason(unsaved: unsaved, front: false, protection: p) }
+        XCTAssertTrue(ask(.hostsCommandLine(["claude"]))!.contains("claude"))
+        XCTAssertTrue(ask(.busy(.building(tool: "swiftc")))!.contains("swiftc"))
+        XCTAssertNotNil(ask(.busyWork(cpu: 80)))
+        for p in [ProtectionReason.alwaysKeep, .recentlyUsed(minutes: 2), .learning(minutes: 1), .menuBarUtility] { XCTAssertNil(ask(p)) }
+        let both = ask(.busy(.playingAudio), unsaved: true)!
+        XCTAssertTrue(both.contains("unsaved") && both.contains("Playing audio"))
+    }
+
+    func testRecentReadingsKeepThreeMinutesAndPlaceThemByTime() {
+        var r = RecentReadings()
+        func add(_ s: TimeInterval, _ used: UInt64) { r.add(SystemSnapshot(totalMemory: 100, usedMemory: used, cpuPercent: 250), at: at(s)) }
+        XCTAssertTrue(r.points(\.memory).isEmpty)
+        add(0, 10); add(100, 40); add(190, 50)
+        XCTAssertEqual(r.readings.map(\.memory), [0.4, 0.5]) // the first is over 3 minutes old
+        XCTAssertEqual(r.points(\.memory), [.init(x: 0.5, y: 0.4), .init(x: 1, y: 0.5)])
+        XCTAssertEqual(r.points(\.cpu).last?.y, 1) // never off the graph
+        add(20, 30) // the clock went back
+        XCTAssertEqual(r.readings.count, 1)
+    }
+
+    func testYouCanQuitAnyAppButRamCleanAndTheDesktop() {
+        func can(_ path: String?, _ kind: GroupKind = .app, id: String = "x") -> Bool {
+            ProtectionRules.canQuit(AppGroup(id: path ?? "p", kind: kind, name: "X", bundleID: id, bundlePath: path, mainPID: 1, pids: [1],
+                                             memoryBytes: 1, cpuPercent: 0, hostedCommands: ["claude"], hostedCPUPercent: 0), selfBundleID: "me")
+        }
+        XCTAssertTrue(can("/Applications/Terminal.app"))
+        XCTAssertTrue(can("/Applications/Dropbox.app", .menuBar))
+        XCTAssertTrue(can("/System/Applications/System Settings.app", id: "com.apple.systempreferences"))
+        XCTAssertFalse(can("/Applications/RamClean.app", id: "me"))
+        XCTAssertFalse(can("/System/Library/CoreServices/Dock.app", .menuBar))
+        XCTAssertFalse(can("/usr/libexec/thing", .background))
+        XCTAssertFalse(can(nil, .commandLine))
+    }
+
+    func testQuittingByChoiceCountsAsFreedButTeachesNothing() {
+        let e = HabitEvent(date: t0, kind: .quitByChoice, key: "a", name: "A", detail: nil, bytes: 5)
+        let s = WeeklySummary.make(events: [e], interval: DateInterval(start: at(-10), end: at(10)))
+        XCTAssertEqual(s.quits, 1)
+        XCTAssertEqual(s.memoryFreed, 5)
+        XCTAssertEqual(s.accepted, 0)
     }
 
     func testForceQuitIsOfferedAfterThreeSilencesOrAtTheDeadline() {

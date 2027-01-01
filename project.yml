@@ -29,12 +29,6 @@ targets:
     dependencies:
       - package: RamCleanCore
       - package: Sparkle
-      # Trains the model in its own process; copied next to RamClean in Contents/MacOS.
-      - target: RamClean Trainer
-        embed: true
-        codeSign: true
-        copy:
-          destination: executables
       # Opens RamClean at login and again if it closes.
       - target: RamClean Keeper
         embed: true
@@ -80,21 +74,31 @@ targets:
         CODE_SIGN_STYLE: Manual
         ENABLE_HARDENED_RUNTIME: NO
         SKIP_INSTALL: YES
-  # Runs Create ML training for RamClean, then exits, so Create ML's memory and worker threads
-  # never stay in the app. Same source as the package's RamCleanTrainer executable (used by tests).
-  RamClean Trainer:
-    type: tool
+  # Opens every page with sample data and reads what it shows. The app's own files, compiled into the
+  # tests (not run inside RamClean, which would start watching and use your real data).
+  PageTests:
+    type: bundle.unit-test
     platform: macOS
-    sources: [RamCleanCore/Sources/RamCleanTrainer]
+    sources:
+      - path: App
+        excludes: [RamCleanApp.swift, Info.plist, RamClean.entitlements]
+      - AppTests
     dependencies:
       - package: RamCleanCore
-        product: RamCleanCore
-      - package: RamCleanCore
-        product: RamCleanTraining
+      - package: Sparkle
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.amalmehta.RamClean.Trainer
+        PRODUCT_BUNDLE_IDENTIFIER: com.amalmehta.RamClean.PageTests
+        GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual
         ENABLE_HARDENED_RUNTIME: NO
-        SKIP_INSTALL: YES
+schemes:
+  RamClean:
+    build:
+      targets: { RamClean: all }
+  PageTests:
+    build:
+      targets: { PageTests: [test] }
+    test:
+      targets: [PageTests]

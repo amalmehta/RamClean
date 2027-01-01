@@ -61,8 +61,6 @@ sign --preserve-metadata=entitlements $sparkle/Versions/B/XPCServices/Downloader
 sign $sparkle/Versions/B/Autoupdate
 sign $sparkle/Versions/B/Updater.app
 sign $sparkle
-# The model-training helper (it runs Create ML so RamClean itself never loads it).
-sign "$app/Contents/MacOS/RamClean Trainer"
 # The helper that keeps RamClean open.
 sign "$app/Contents/MacOS/RamClean Keeper"
 sign --entitlements App/RamClean.entitlements $app

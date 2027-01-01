@@ -16,7 +16,8 @@
 		<key>SuccessfulExit</key>
 		<false/>
 	</dict>
+	<!-- Not Background: on a Mac with every core busy, that waited minutes to start. -->
 	<key>ProcessType</key>
-	<string>Background</string>
+	<string>Standard</string>
 </dict>
 </plist>

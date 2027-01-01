@@ -71,6 +71,9 @@ public struct WeeklySummary: Equatable, Sendable {
                     s.quits += 1
                     s.memoryFreed += e.bytes ?? 0
                 }
+            case .quitByChoice:
+                s.quits += 1
+                s.memoryFreed += e.bytes ?? 0
             case .kept, .alwaysKept: s.dismissed += 1
             case .regretRelaunch, .autoReopened: s.reopened += 1
             case .movedToTrash, .autoTrashed, .cleanedUp, .movedOffMac:

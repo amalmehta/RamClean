@@ -5,7 +5,23 @@ import Foundation
 
 /// Why quitting an app needs a confirmation, or nil when it can go quietly.
 public enum QuitRisk {
-    public static func reason(unsaved: Bool, front: Bool) -> String? {
+    /// `protection`: why RamClean wouldn't have suggested it, for an app you chose yourself.
+    public static func reason(unsaved: Bool, front: Bool, protection: ProtectionReason? = nil) -> String? {
+        let parts = [reason(unsaved: unsaved, front: front), protection.flatMap(work)].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// What quitting would cut short. Other protections are about habits, and you've decided.
+    private static func work(_ p: ProtectionReason) -> String? {
+        switch p {
+        case .busy(let w): return "\(w.text): quitting would stop that."
+        case .busyWork(let cpu): return "It's working (\(cpu)% CPU): quitting would stop that."
+        case .hostsCommandLine(let names): return "It's running \(names.prefix(3).joined(separator: ", ")): quitting would stop that."
+        default: return nil
+        }
+    }
+
+    private static func reason(unsaved: Bool, front: Bool) -> String? {
         switch (unsaved, front) {
         case (true, true): return "It has unsaved changes, and you're using it right now."
         case (true, false): return "It has unsaved changes."

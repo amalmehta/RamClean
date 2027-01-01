@@ -30,9 +30,13 @@ public struct FolderSizes: Codable, Equatable, Sendable {
         return (own + library).map { home.appendingPathComponent($0).path } + [DiskScanner.realPath(NSTemporaryDirectory()), "/private/tmp"]
     }
 
+    /// Nobody waits for this reading, so it leaves the other cores to you.
+    public static let workers = 2
+
     /// Adds up every folder under `roots`. Reads a whole home folder, so give it a background thread.
     /// Installed packages and git data keep the size in `known` while they haven't changed.
-    public static func measure(_ roots: [String], free: Int64, known: inout PackageSizes, now: Date = Date()) -> FolderSizes {
+    public static func measure(_ roots: [String], free: Int64, known: inout PackageSizes, now: Date = Date(),
+                               workers: Int = FolderSizes.workers) -> FolderSizes {
         let lock = NSLock(), before = known
         var own: [String: Int64] = [:]
         var fresh = PackageSizes(), unread: [(path: String, depth: Int, modified: Double)] = []
@@ -40,7 +44,7 @@ public struct FolderSizes: Codable, Equatable, Sendable {
         func add(_ bytes: Int64, to path: String, depth: Int) {
             if bytes > 0 { own[depth <= maxDepth ? path : ancestor(path, levels: depth - maxDepth), default: 0] += bytes }
         }
-        DiskScanner.walkFolders(roots, isCancelled: { false }, visit: { _, path, depth, fd, buf in
+        DiskScanner.walkFolders(roots, workers: workers, isCancelled: { false }, visit: { _, path, depth, fd, buf in
             var sum: Int64 = 0, subdirs: [String] = [], packages: [String] = []
             DiskScanner.forEachEntry(fd, buffer: buf) { name, type, allocated in
                 sum += allocated
@@ -63,7 +67,7 @@ public struct FolderSizes: Codable, Equatable, Sendable {
         })
         // The new and changed ones, each as a whole: what's inside them isn't worth naming.
         var sums = [Int64](repeating: 0, count: unread.count)
-        DiskScanner.walkFolders(unread.map(\.path), isCancelled: { false }, visit: { i, path, _, fd, buf in
+        DiskScanner.walkFolders(unread.map(\.path), workers: workers, isCancelled: { false }, visit: { i, path, _, fd, buf in
             var sum: Int64 = 0, subdirs: [String] = []
             DiskScanner.forEachEntry(fd, buffer: buf) { name, type, allocated in
                 sum += allocated

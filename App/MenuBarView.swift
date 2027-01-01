@@ -83,8 +83,7 @@ struct MenuBarView: View {
             // Here as well as on the alert, whose banner is gone in seconds.
             if model.extraBuilds > 0 {
                 Button("\(BuildPause.buttonLabel(model.extraBuilds)) over your limit of \(Int(model.prefs.maxBuildsAtOnce))", systemImage: "hammer.fill") { model.pauseExtraBuilds() }
-                    .tint(.orange)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(OrangeButtonStyle())
                     .help("Stops the newest builds where they are, so the ones closest to finishing get the Mac. RamClean starts them again one at a time as the others finish.")
             }
             if !model.pausedBuilds.isEmpty {
@@ -107,7 +106,7 @@ struct MenuBarView: View {
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 Spacer()
-                SettingsLink { Image(systemName: "gearshape") }.help("Settings")
+                SettingsLink { Image(systemName: "gearshape") }.help("Settings").accessibilityLabel("Settings")
                 Button { AlwaysOpen.shared.quitOnPurpose() } label: { Image(systemName: "power") }
                     .help(AlwaysOpen.shared.isOn ? "Quit RamClean until you open it or log in again" : "Quit RamClean")
                     .accessibilityLabel("Quit RamClean")
@@ -125,5 +124,17 @@ struct MenuBarView: View {
         case .deadweight: return "Idle \(Format.duration(minutes: a.features.minutesSinceActive)) · deadweight \(Int(a.score * 100))%"
         case .keep: return "Keep · score \(Int(a.score * 100))%"
         }
+    }
+}
+
+/// Filled orange. A prominent button tinted `.orange` comes out pure red in the menu bar panel,
+/// whose see-through background shifts system colors, and grey in an inactive window.
+private struct OrangeButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(Color(.sRGB, red: 0, green: 0, blue: 0))
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background(Color(.sRGB, red: 1, green: 0.62, blue: 0.1), in: RoundedRectangle(cornerRadius: 6))
+            .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }

@@ -9,6 +9,7 @@ import XCTest
 final class PageTests: XCTestCase {
     private var dir: URL!
     private var model: AppModel!
+    private var lastPicture: NSBitmapImageRep?
     private let now = Date()
     private let gb: Int64 = 1_000_000_000
 
@@ -74,6 +75,7 @@ final class PageTests: XCTestCase {
         XCTAssertEqual(model.extraBuilds, 0)
         model.show(builds: jobs)
         try page("menu-bar-builds", MenuBarView(), shows: ["Pause 2 builds over your limit of \(limit)"])
+        XCTAssertGreaterThan(try orangePixels(), 5_000, "the button is filled orange, not red or grey")
 
         model.show(builds: jobs) // only these, whatever else is running
         XCTAssertEqual(model.stopExtraBuilds(now: Date()).map(\.pid), Array(pids.dropFirst(limit)), "the oldest keep going")
@@ -202,6 +204,19 @@ final class PageTests: XCTestCase {
         }
     }
 
+    /// How much of the last picture is the Pause button's orange.
+    private func orangePixels() throws -> Int {
+        let rep = try XCTUnwrap(lastPicture), data = try XCTUnwrap(rep.bitmapData)
+        var count = 0
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide {
+                let p = data + y * rep.bytesPerRow + x * rep.samplesPerPixel
+                if p[0] > 230, (130...190).contains(p[1]), p[2] < 90 { count += 1 }
+            }
+        }
+        return count
+    }
+
     private func picture(_ name: String, _ host: NSView) throws -> String {
         host.layoutSubtreeIfNeeded()
         let size = host.bounds.size
@@ -210,6 +225,7 @@ final class PageTests: XCTestCase {
                                                 samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         rep.size = size
         host.cacheDisplay(in: host.bounds, to: rep)
+        lastPicture = rep
         if let folder = ProcessInfo.processInfo.environment["KEEP_PAGES"] {
             try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
         }

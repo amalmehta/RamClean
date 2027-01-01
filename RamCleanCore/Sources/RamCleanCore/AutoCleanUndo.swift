@@ -38,9 +38,9 @@ public struct AutoCleanUndo: Codable, Equatable, Sendable {
     /// sweeps run every 15 minutes, so a clean joins one still waiting in the Activity Log rather
     /// than replacing it: an earlier clean's Undo isn't lost.
     public static func after(_ earlier: AutoCleanUndo?, quit: [QuitApp], trashed: [TrashedItem],
-                             trigger: AutoCleanTrigger, at now: Date) -> (undo: AutoCleanUndo, notice: (title: String, body: String))? {
+                             trigger: AutoCleanTrigger, madeRoomFor: String? = nil, at now: Date) -> (undo: AutoCleanUndo, notice: (title: String, body: String))? {
         func text(_ q: [QuitApp], _ t: [TrashedItem]) -> (title: String, body: String)? {
-            AutoCleanSummary.text(quit: q.map { ($0.name, $0.bytes) }, trashed: t.map(\.item), trigger: trigger)
+            AutoCleanSummary.text(quit: q.map { ($0.name, $0.bytes) }, trashed: t.map(\.item), trigger: trigger, madeRoomFor: madeRoomFor)
         }
         guard let notice = text(quit, trashed) else { return nil }
         let again = Set(quit.map(\.key))

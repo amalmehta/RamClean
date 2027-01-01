@@ -142,6 +142,7 @@ struct ActivityView: View {
         case .autoQuit: return "Cleaned up automatically: quit"
         case .autoReopened: return "You reopened"
         case .autoTrashed: return "Moved to Trash automatically:"
+        case .eased: return "Eased"
         }
     }
     private func symbol(_ k: HabitEventKind) -> String {
@@ -166,6 +167,7 @@ struct ActivityView: View {
         case .autoQuit: return "wand.and.sparkles"
         case .autoReopened: return "arrow.uturn.backward"
         case .autoTrashed: return "wand.and.sparkles"
+        case .eased: return "tortoise.fill"
         }
     }
     private func color(_ k: HabitEventKind) -> Color {

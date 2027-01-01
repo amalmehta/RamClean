@@ -48,6 +48,9 @@ public struct Preferences: Codable, Equatable, Sendable {
     public var autoCleanHours: Double = 6
     /// An app must have been out of front this long before it's quit automatically.
     public var autoCleanIdleMinutes: Double = 60
+    /// Slow down apps burning CPU in the background (background priority) instead of asking about
+    /// them; full speed again when you switch to one. Off until you turn it on.
+    public var easeEnabled = false
     /// Which one-time moves of saved settings have run (see `migrate`). Saved settings from
     /// before this field existed read as 0.
     public var revision = Preferences.currentRevision
@@ -103,6 +106,7 @@ public struct Preferences: Codable, Equatable, Sendable {
         autoCleanEnabled = v(.autoCleanEnabled, autoCleanEnabled)
         autoCleanHours = v(.autoCleanHours, autoCleanHours)
         autoCleanIdleMinutes = v(.autoCleanIdleMinutes, autoCleanIdleMinutes)
+        easeEnabled = v(.easeEnabled, easeEnabled)
         alwaysKeep = v(.alwaysKeep, alwaysKeep)
         workTools = v(.workTools, workTools)
         revision = (try? c.decodeIfPresent(Int.self, forKey: .revision)).flatMap { $0 } ?? 0

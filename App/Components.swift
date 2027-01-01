@@ -120,6 +120,21 @@ struct BusyBadge: View {
     }
 }
 
+/// The small "Eased" tag on an app RamClean slowed down for burning CPU in the background.
+struct EasedBadge: View {
+    var name: String
+
+    var body: some View {
+        Text("Eased")
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(Color.teal.opacity(0.15), in: Capsule())
+            .foregroundStyle(.teal)
+            .help("\(name) was using a lot of CPU in the background, so it now runs behind everything else. It gets full speed back when you switch to it.")
+            .accessibilityLabel("Eased: running at background priority")
+    }
+}
+
 extension Assessment {
     /// What the active-work check found, when that's why it isn't suggested.
     var activeWork: ActiveWorkReason? {

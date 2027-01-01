@@ -116,7 +116,7 @@ public struct SuggestionPolicy {
 
     public func pick(from assessments: [Assessment], system: SystemSnapshot, lastNotified: [String: Date],
                      lastAnyNotification: Date?, history: (String) -> SuggestionHistory? = { _ in nil },
-                     ignoredInARow: Int = 0, now: Date) -> Assessment? {
+                     ignoredInARow: Int = 0, eased: Set<String> = [], now: Date) -> Assessment? {
         guard prefs.notificationsEnabled else { return nil }
         if let last = lastAnyNotification,
            now.timeIntervalSince(last) < gap(ignoredInARow: ignoredInARow, pressure: system.pressure) { return nil }
@@ -126,7 +126,8 @@ public struct SuggestionPolicy {
             if let last = lastNotified[a.group.habitKey], now.timeIntervalSince(last) < prefs.cooldownHours * 3600 { return false }
             if let h = history(a.group.habitKey), now.timeIntervalSince(h.last) < cooldown(ignored: h.ignored) { return false }
             let bigEnough = tight && a.group.memoryMB >= prefs.minAppMemoryMB
-            let cpuHog = a.cpuAverage >= prefs.cpuHogPercent
+            // An eased app's CPU is already out of your way, so it's no reason to ask.
+            let cpuHog = a.cpuAverage >= prefs.cpuHogPercent && !eased.contains(a.group.habitKey)
             return bigEnough || cpuHog
         }
         return candidates.max { $0.group.memoryMB * $0.score < $1.group.memoryMB * $1.score }

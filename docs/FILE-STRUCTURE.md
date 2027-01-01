@@ -16,6 +16,7 @@ RamClean/
 │   ├── RamCleanApp.swift         App entry: main window, menu bar item, Settings scene, app delegate
 │   ├── AppModel.swift            Runs the checks, habit tracking, quitting, answers, retraining; Format helpers
 │   ├── AppModel+AutoClean.swift  Automatic cleans and their Undo
+│   ├── AppModel+Ease.swift       Easing: slowing background CPU hogs, restoring them
 │   ├── AppModel+Disk.swift       Disk scans, Move to Trash, uninstall leftovers, moving files off the Mac
 │   ├── AppModel+Licence.swift    Trial and licence
 │   ├── Notifier.swift            Notifications with Quit / Keep / Always keep / Force Quit buttons
@@ -64,6 +65,7 @@ RamClean/
 │   │   ├── Alerts.swift          Threshold alerts (memory, CPU, disk) and the recommendations they carry
 │   │   ├── AutoClean.swift       Automatic clean: when it's due, which apps and build folders it may touch, its notice
 │   │   ├── AutoCleanUndo.swift   What the last automatic clean did, saved for Undo
+│   │   ├── Easing.swift          Easing: which apps to slow to background priority, and when to restore them
 │   │   ├── AppLeftovers.swift    An uninstalled app's data in ~/Library
 │   │   ├── WeeklySummary.swift   A week of the habit log added up, and when the Monday summary is due
 │   │   └── Licensing/
@@ -80,6 +82,7 @@ RamClean/
 │       ├── LicensingTests.swift  Licensing against a fake HTTP client
 │       ├── SmarterLearningTests.swift Restarts, model check, backing off, pressure, log tidying, Undo, leftovers, decisions
 │       ├── AutoCleanTests.swift  Automatic clean: schedule, early triggers, what it touches, learning
+│       ├── EasingTests.swift     Easing: which apps, staying eased, restoring, saving
 │       ├── WeeklySummaryTests.swift This Week's sums against Fixtures/week-events.jsonl
 │       ├── HabitStoreSpeedTests.swift Habit log per-check costs: stats from day keys, five-minute save
 │       ├── LighterChecksTests.swift  Calm schedule, resting processes, audio notices, a stuck audio server, log and answer limits

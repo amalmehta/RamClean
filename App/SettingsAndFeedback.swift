@@ -62,6 +62,9 @@ private struct GeneralSettings: View {
             }
             Text("Every 15 minutes, quits apps marked deadweight that you haven't used for \(Format.duration(minutes: model.prefs.autoCleanIdleMinutes)) and that have no unsaved changes. A shorter wait frees memory sooner; a longer one quits fewer apps you were coming back to. Every \(Int(model.prefs.autoCleanHours)) hours, or sooner if the disk is on course to fill within 3 days, it also moves build folders of projects untouched for \(Int(model.prefs.activeDays)) days to the Trash. A notification says what it did, and Undo is on it and at the top of the Activity Log.")
                 .font(.caption).foregroundStyle(.secondary)
+            Toggle("Ease apps that are busy in the background", isOn: $model.prefs.easeEnabled)
+            Text("An app you haven't used for \(Format.duration(minutes: model.prefs.recentUseMinutes)) that averages \(Int(model.prefs.cpuHogPercent))% CPU or more is moved behind everything else instead of being asked about: it keeps running with its windows as they are, and gets full speed back the moment you switch to it. Apps that are building, playing audio, keeping the Mac awake or on your always-keep list are left alone. Nothing is quit, so there's no notification; the Activity Log says what was eased.")
+                .font(.caption).foregroundStyle(.secondary)
             Picker("Check every", selection: $model.prefs.checkInterval) {
                 ForEach([5.0, 10, 15, 30, 60, 120], id: \.self) { Text("\(Int($0)) seconds").tag($0) }
             }

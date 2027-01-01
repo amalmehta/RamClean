@@ -43,6 +43,15 @@ final class AppModel: ObservableObject {
     }
     private var undoURL: URL { dataDirectory.appendingPathComponent("undo.json") }
     var autoCleaning = false
+    /// The most memory each heavy app (a gigabyte or more) has been seen using, by key, so making
+    /// room knows one when it opens. Saved in UserDefaults; only grows by 10% steps, so rarely written.
+    var heavyPeakMB: [String: Double] = UserDefaults.standard.dictionary(forKey: AppModel.heavyPeakKey) as? [String: Double] ?? [:]
+    static let heavyPeakKey = "RamCleanHeavyApps"
+    /// Apps slowed down for burning CPU in the background (see `Ease`). Saved, so a crash can't
+    /// leave one slowed for good.
+    @Published var easeLedger = EaseLedger() {
+        didSet { if easeLedger != oldValue { Self.saveEased(easeLedger) } }
+    }
     /// Each automatically quit app's features at the moment it was quit, so reopening it soon
     /// after can teach the model "keep". In memory only: a RamClean restart forgets them.
     var autoQuitFeatures: [String: FeatureVector] = [:]
@@ -190,6 +199,7 @@ final class AppModel: ObservableObject {
         started = true
         notifier.onAction = { [weak self] action, info in self?.handle(action, info: info) }
         notifier.setUp()
+        restoreLeftoverEase()
         observeWorkspace()
         observePresence()
         watchVisibility()
@@ -368,6 +378,7 @@ final class AppModel: ObservableObject {
         setCalm(CheckSchedule.isCalm(snapshot, prefs: prefs))
         assessments = result
         for a in result { lastAssessed[a.group.habitKey] = a }
+        noteHeavyApps(result)
         // A "Quit?" already on screen is wrong once the app gets busy: take it back.
         let busyKeys = result.compactMap { a -> String? in
             guard case .protected(.busy) = a.verdict, lastNotified[a.group.habitKey] != nil else { return nil }
@@ -390,13 +401,15 @@ final class AppModel: ObservableObject {
             DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + 2) { MemoryFootprint.returnFreePages() }
         }
 
+        checkEase(result, now: now)
         if pausedUntil.map({ $0 <= now }) ?? false { resumeNotifications() }
         guard !notificationsPaused else { return }
         checkWeeklySummary(now: now)
         let policy = SuggestionPolicy(prefs: prefs)
         if !confirming, let pick = policy.pick(from: result, system: snapshot, lastNotified: lastNotified,
                                   lastAnyNotification: lastAnyNotification, history: { store.suggestionHistory(for: $0) },
-                                  ignoredInARow: SuggestionPolicy.ignoredInARow(habitStore.recentEvents), now: now) {
+                                  ignoredInARow: SuggestionPolicy.ignoredInARow(habitStore.recentEvents),
+                                  eased: easeLedger.keys, now: now) {
             confirmThenSuggest(pick)
         }
         checkThresholds(snapshot, result, now: now)
@@ -443,6 +456,7 @@ final class AppModel: ObservableObject {
                 guard let self else { return }
                 self.creditForeground(now: Date())
                 self.frontmost = (Self.key(a), Self.name(a))
+                self.endEase(Self.key(a))
                 self.foreground.activated(Self.key(a), at: Date())
                 self.habitStore.markActive(key: Self.key(a), name: Self.name(a), at: Date())
             }
@@ -517,6 +531,7 @@ final class AppModel: ObservableObject {
         // Reopened soon after you quit it yourself: you wanted it, so that answer becomes "keep".
         // Within a couple of minutes it was only a restart, and nothing is learned.
         learnSettledQuits(now: now)
+        makeRoom(for: key, name: name, bundleID: a.bundleIdentifier, now: now)
         if let quitAt = recentManualQuits.reopened(key, at: now),
            model.relabelLatest(key: key, since: quitAt, to: .keep, source: ManualQuit.reopenedSource) {
             modelStatus = model.status

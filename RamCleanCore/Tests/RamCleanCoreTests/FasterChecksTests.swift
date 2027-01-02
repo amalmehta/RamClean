@@ -40,6 +40,44 @@ final class FasterChecksTests: XCTestCase {
         XCTAssertNil(sampler.sample().first { $0.pid == child.processIdentifier })
     }
 
+    /// `script` runs a command in a new terminal. The flag for that was read wrongly until 2027-01-01,
+    /// so nothing ever looked like it ran in one, and made-up processes in the other tests hid it.
+    func testSamplerKnowsWhatRunsInATerminal() throws {
+        let inTerminal = Process(), plain = Process()
+        inTerminal.executableURL = URL(fileURLWithPath: "/usr/bin/script")
+        inTerminal.arguments = ["-q", "/dev/null", "/bin/sleep", "41"]
+        inTerminal.standardInput = FileHandle.nullDevice; inTerminal.standardOutput = FileHandle.nullDevice
+        plain.executableURL = URL(fileURLWithPath: "/bin/sleep"); plain.arguments = ["41"]
+        try inTerminal.run(); try plain.run()
+        defer { inTerminal.terminate(); plain.terminate() }
+        let sampler = ProcessSampler()
+        let seen = Opening.wait(20, every: 0.1) { sampler.sample().first { $0.ppid == inTerminal.processIdentifier && $0.name == "sleep" } }
+        let child = try XCTUnwrap(seen)
+        defer { kill(child.pid, SIGTERM) }
+        XCTAssertTrue(child.hasTTY)
+        let all = sampler.sample()
+        let me = try XCTUnwrap(all.first { $0.pid == getpid() })
+        XCTAssertEqual(all.first { $0.pid == plain.processIdentifier }?.hasTTY, me.hasTTY, "only what's in a terminal")
+
+        // And the app it runs in is protected for it.
+        let app = RunningAppInfo(pid: getpid(), bundleID: "test.terminal", name: "Terminal", bundlePath: "/Applications/T.app", isRegular: true)
+        let host = try XCTUnwrap(AppGrouper.group(all, apps: [app]).first { $0.bundleID == "test.terminal" })
+        XCTAssertTrue(host.hostedCommands.contains("sleep"), "\(host.hostedCommands)")
+        let reason = ProtectionRules.reason(for: host, ProtectionContext(prefs: Preferences(), frontmostKey: nil, selfBundleID: nil, activeWork: nil,
+                                                                        cpuAverage: 0, minutesSinceActive: 9999))
+        guard case .hostsCommandLine = reason else { return XCTFail("\(String(describing: reason))") }
+    }
+
+    /// Terminal (100) → login (200, root's) → zsh (300).
+    func testTheShellsParentIsFoundPastLogin() {
+        let parents: [Int32: Int32] = [300: 200, 200: 100, 100: 1, 500: 1]
+        func up(_ pid: Int32, own: Set<Int32>) -> Int32 { ProcessSampler.nearestOwn(above: pid, isOwn: own.contains, parent: { parents[$0] }) }
+        XCTAssertEqual(up(200, own: [100, 300]), 100)
+        XCTAssertEqual(up(500, own: [100]), 500, "nothing of yours above it")
+        XCTAssertEqual(up(999, own: [100]), 999, "gone")
+        XCTAssertEqual(ProcessSampler.nearestOwn(above: 7, isOwn: { _ in false }, parent: { $0 }), 7, "no endless loop")
+    }
+
     func testBundlePathFollowsThePath() {
         var p = ProcessSnapshot(pid: 5, ppid: 1, name: "Helper", path: "/Applications/A.app/Contents/Frameworks/H.app/Contents/MacOS/Helper",
                                 footprintBytes: 1)

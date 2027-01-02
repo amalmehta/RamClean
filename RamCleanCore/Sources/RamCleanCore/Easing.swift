@@ -96,7 +96,7 @@ public struct EaseLedger: Codable, Equatable, Sendable {
     public static func shouldEase(_ a: Assessment, prefs: Preferences, saving: Bool = false) -> Bool {
         guard prefs.easeEnabled, a.group.kind == .app else { return false }
         if case .protected = a.verdict { return false }
-        return a.cpuAverage >= line(prefs: prefs, saving: saving)
+        return a.cpuSettled && a.cpuAverage >= line(prefs: prefs, saving: saving)
     }
 
     /// An eased app stays eased while it's out of the way, however little CPU it then gets (being

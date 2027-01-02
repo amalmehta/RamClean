@@ -22,7 +22,7 @@ public struct DiskHistory: Codable, Equatable, Sendable {
     public init() {}
 
     public init(contentsOf url: URL) {
-        if let data = try? Data(contentsOf: url), let saved = try? HabitStore.decoder.decode(DiskHistory.self, from: data) { self = saved }
+        if let saved = SafeFile.load(DiskHistory.self, from: url) { self = saved }
     }
 
     /// Adds a sample if the last one is at least `spacing` old. Returns true when it did.
@@ -55,8 +55,33 @@ public struct DiskHistory: Codable, Equatable, Sendable {
         return Double(current - floor) / loss
     }
 
+    /// Space going so fast that a trend over days would miss it: builds and downloads can fill a disk
+    /// in an afternoon (46 GB free to 25 GB in 3.5 hours, with no alert, 2027-01-01).
+    public struct FastLoss: Equatable, Sendable {
+        public var lost: Int64
+        /// When there was that much more free.
+        public var since: Date
+    }
+
+    static let fastWindow: TimeInterval = 4 * 3600
+    static let fastMinimum: Int64 = 10_000_000_000
+    /// At least this share of what was free has gone...
+    static let fastShare = 0.3
+    /// ...and at the same pace the rest would go within this long.
+    static let fastHorizon: TimeInterval = 12 * 3600
+
+    /// Measured from the most free space there was in the last four hours. Nil when it isn't going fast.
+    public func fastLoss(free: Int64, now: Date) -> FastLoss? {
+        let recent = samples.filter { (0...Self.fastWindow).contains(now.timeIntervalSince($0.date)) }
+        guard let most = recent.max(by: { $0.free < $1.free }) else { return nil }
+        let lost = most.free - free, took = max(now.timeIntervalSince(most.date), 60)
+        guard lost >= Self.fastMinimum, Double(lost) >= Double(most.free) * Self.fastShare,
+              Double(free) / Double(lost) * took <= Self.fastHorizon else { return nil }
+        return FastLoss(lost: lost, since: most.date)
+    }
+
     public func save(to url: URL) {
-        if let data = try? HabitStore.encoder.encode(self) { try? data.write(to: url, options: .atomic) }
+        if let data = try? HabitStore.encoder.encode(self) { SafeFile.replace(url, with: data) }
     }
 }
 

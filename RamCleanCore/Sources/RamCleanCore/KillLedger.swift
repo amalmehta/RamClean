@@ -62,10 +62,7 @@ public final class KillLedger {
     public init(directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         fileURL = directory.appendingPathComponent("kills.json")
-        if let data = try? Data(contentsOf: fileURL),
-           let saved = try? HabitStore.decoder.decode([KillRecord].self, from: data) {
-            pending = saved
-        }
+        pending = SafeFile.load([KillRecord].self, from: fileURL) ?? []
     }
 
     /// Starts following a kill. A newer kill of the same app replaces an older one.

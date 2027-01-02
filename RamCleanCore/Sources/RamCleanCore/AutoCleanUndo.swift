@@ -68,7 +68,7 @@ public struct AutoCleanUndo: Codable, Equatable, Sendable {
     /// The saved Undo, if it's recent and there's still something it can do: folders that have left
     /// the Trash since are dropped.
     public static func load(from url: URL, now: Date) -> AutoCleanUndo? {
-        guard let data = try? Data(contentsOf: url), var undo = try? HabitStore.decoder.decode(AutoCleanUndo.self, from: data),
+        guard var undo = SafeFile.load(AutoCleanUndo.self, from: url, now: now),
               now.timeIntervalSince(undo.date) < keepFor else { return nil }
         undo.trashed.removeAll { !FileManager.default.fileExists(atPath: $0.inTrash.path) }
         return undo.trashed.isEmpty && undo.quit.isEmpty ? nil : undo

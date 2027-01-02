@@ -4,6 +4,8 @@ import Foundation
 /// One process, as seen in one sample.
 public struct ProcessSnapshot: Sendable, Equatable {
     public var pid: Int32
+    /// What started it. For something in a terminal, the nearest of your own processes above it:
+    /// Terminal starts each shell through `login`, which is root's and so isn't in the sample.
     public var ppid: Int32
     public var uid: UInt32
     public var name: String
@@ -176,7 +178,7 @@ public final class ProcessSampler {
                 pid: pid, ppid: Int32(bsd.pbi_ppid), uid: bsd.pbi_uid,
                 name: name, path: path, bundlePath: bundle,
                 footprintBytes: ru.ri_phys_footprint, cpuPercent: cpuPercent,
-                hasTTY: (bsd.pbi_flags & 0x2) != 0 // PROC_FLAG_CONTROLT
+                hasTTY: bsd.pbi_flags & UInt32(PROC_FLAG_CONTROLT) != 0
             )
             // Not on its first reading, which has no CPU figure to keep yet.
             let rests = same && elapsed > 0 && !snapshot.hasTTY && isService
@@ -184,9 +186,31 @@ public final class ProcessSampler {
                                cpuNs: cpuNs, readNs: now, resting: rests ? snapshot : nil)
             result.append(snapshot)
         }
+        for i in result.indices where result[i].hasTTY && marks[result[i].ppid] == nil {
+            result[i].ppid = Self.nearestOwn(above: result[i].ppid, isOwn: { marks[$0] != nil }, parent: Self.parent)
+        }
         known = marks
         pathLookups = lookups
         return result
+    }
+
+    /// The first of your processes at or above `pid`, or `pid` itself when there's none.
+    static func nearestOwn(above pid: Int32, isOwn: (Int32) -> Bool, parent: (Int32) -> Int32?) -> Int32 {
+        var at = pid
+        for _ in 0..<8 {
+            guard at > 1 else { break }
+            if isOwn(at) { return at }
+            guard let up = parent(at) else { break }
+            at = up
+        }
+        return pid
+    }
+
+    /// Works for other people's processes too, unlike the fuller `PROC_PIDTBSDINFO`.
+    private static func parent(_ pid: Int32) -> Int32? {
+        var info = proc_bsdshortinfo()
+        let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
+        return proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size ? Int32(bitPattern: info.pbsi_ppid) : nil
     }
 
     /// Part of macOS and not inside an app (Finder and Safari are apps under /System too).

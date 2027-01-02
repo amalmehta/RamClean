@@ -14,6 +14,8 @@ public struct Assessment: Identifiable, Equatable, Sendable {
     public var usedModel: Bool
     public var verdict: Verdict
     public var cpuAverage: Double
+    /// False while the app is too newly opened for its average to mean anything (`CPUHistory.unsettled`).
+    public var cpuSettled: Bool = true
     /// False when the app hasn't been in front since RamClean started watching.
     public var everActive: Bool = true
     /// Days in the last 7 you had it in front for at least a minute.
@@ -34,12 +36,15 @@ public struct Assessor {
     /// Busy apps by group id, from `ActiveWork` on the sampling queue.
     public var activeWork: [String: ActiveWorkReason]
     public var cpuAverages: [String: Double]
+    /// Groups whose average doesn't count against them yet.
+    public var unsettled: Set<String>
     public var now: Date
 
     public init(prefs: Preferences, frontmostKey: String?, selfBundleID: String?, audioPIDs: Set<Int32>,
-                activeWork: [String: ActiveWorkReason] = [:], cpuAverages: [String: Double], now: Date) {
+                activeWork: [String: ActiveWorkReason] = [:], cpuAverages: [String: Double],
+                unsettled: Set<String> = [], now: Date) {
         self.prefs = prefs; self.frontmostKey = frontmostKey; self.selfBundleID = selfBundleID
-        self.audioPIDs = audioPIDs; self.activeWork = activeWork; self.cpuAverages = cpuAverages; self.now = now
+        self.audioPIDs = audioPIDs; self.activeWork = activeWork; self.cpuAverages = cpuAverages; self.unsettled = unsettled; self.now = now
     }
 
     public func assess(_ groups: [AppGroup], stats: (String) -> HabitStats,
@@ -62,6 +67,7 @@ public struct Assessor {
             let (value, usedModel) = reason == nil ? score(f) : (HeuristicScorer.score(f), false)
             let verdict: Verdict = reason.map { .protected($0) } ?? (value >= prefs.deadweightThreshold ? .deadweight : .keep)
             return Assessment(group: g, features: f, score: value, usedModel: usedModel, verdict: verdict, cpuAverage: cpu,
+                              cpuSettled: !unsettled.contains(g.id),
                               everActive: s.everActive, daysUsed7d: s.daysUsed7d, recentAnswers: s.recentAnswers)
         }
     }
@@ -140,7 +146,7 @@ public struct SuggestionPolicy {
             if let h = history(a.group.habitKey), now.timeIntervalSince(h.last) < cooldown(ignored: h.ignored) { return false }
             let bigEnough = tight && a.group.memoryMB >= prefs.minAppMemoryMB
             // An eased app's CPU is already out of your way, so it's no reason to ask.
-            let cpuHog = a.cpuAverage >= prefs.cpuHogPercent && !eased.contains(a.group.habitKey)
+            let cpuHog = a.cpuSettled && a.cpuAverage >= prefs.cpuHogPercent && !eased.contains(a.group.habitKey)
             return bigEnough || cpuHog
         }
         return candidates.max { $0.group.memoryMB * $0.score < $1.group.memoryMB * $1.score }
@@ -149,25 +155,42 @@ public struct SuggestionPolicy {
 
 /// Rolling CPU averages per group, so a single spike doesn't count as "busy".
 public struct CPUHistory {
-    private var samples: [String: [(at: Date, cpu: Double)]] = [:]
+    private struct Readings {
+        var pid: Int32?
+        var list: [(at: Date, cpu: Double)] = []
+    }
+    private var samples: [String: Readings] = [:]
     public var window: Int
     /// Readings older than this don't count, so the average covers the same three minutes when
     /// checks are further apart.
     public static let maxAge: TimeInterval = 180
+    /// An app's average says little until its readings span this long: opening takes a burst of CPU,
+    /// and one reading of that used to be its whole average (Google Chrome, just opened and holding
+    /// 2.1 MB, was suggested for quitting as a CPU hog, 2027-01-01).
+    public static let settleTime: TimeInterval = 90
+    public static let settleReadings = 3
+    /// Dock apps opened too recently for their average to count against them, as of the last check.
+    public private(set) var unsettled: Set<String> = []
 
     public init(window: Int = 12) { self.window = window }
 
     public mutating func record(_ groups: [AppGroup], now: Date = Date()) -> [String: Double] {
         // Each group's readings are moved to the new table and changed in place there. Changing a
         // copy while the old table still held it copied every array on every check.
-        var next: [String: [(at: Date, cpu: Double)]] = [:], averages: [String: Double] = [:]
+        var next: [String: Readings] = [:], averages: [String: Double] = [:]
         next.reserveCapacity(groups.count); averages.reserveCapacity(groups.count)
+        unsettled = []
         for g in groups {
-            var s = samples.removeValue(forKey: g.id) ?? next.removeValue(forKey: g.id) ?? []
-            s.removeAll { now.timeIntervalSince($0.at) > Self.maxAge }
-            s.append((now, g.cpuPercent + g.hostedCPUPercent))
-            if s.count > window { s.removeFirst(s.count - window) }
-            averages[g.id] = s.reduce(0) { $0 + $1.cpu } / Double(s.count)
+            var s = samples.removeValue(forKey: g.id) ?? next.removeValue(forKey: g.id) ?? Readings(pid: g.mainPID)
+            // Reopened since: what it used before says nothing about it now.
+            if s.pid != g.mainPID { s = Readings(pid: g.mainPID) }
+            s.list.removeAll { now.timeIntervalSince($0.at) > Self.maxAge }
+            s.list.append((now, g.cpuPercent + g.hostedCPUPercent))
+            if s.list.count > window { s.list.removeFirst(s.list.count - window) }
+            averages[g.id] = s.list.reduce(0) { $0 + $1.cpu } / Double(s.list.count)
+            if g.kind == .app, s.list.count < Self.settleReadings || now.timeIntervalSince(s.list[0].at) < Self.settleTime {
+                unsettled.insert(g.id)
+            }
             next[g.id] = s
         }
         samples = next

@@ -41,18 +41,53 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     /// Each alert's one-tap fix label ("Quit Spotify", "Trash uv"), so an older alert keeps
     /// its own button when a newer one arrives.
     private var fixTitles: [Resource: String] = [:]
+    /// Resources whose current fix is the alert's only button.
+    private var soloFixes: Set<Resource> = []
 
     /// Called with the button tapped and the notification's userInfo.
     var onAction: ((Action, [AnyHashable: Any]) -> Void)?
-    @MainActor private(set) var authorized = false
+    /// Called when notifications stop or start reaching you.
+    var onTrouble: ((NotificationTrouble?) -> Void)?
+    @MainActor private var health = NotificationHealth() {
+        didSet { if health.trouble != oldValue.trouble { onTrouble?(health.trouble) } }
+    }
 
     func setUp() {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         registerCategories()
         center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-            Task { @MainActor in self.authorized = granted }
+            Task { @MainActor in self.health.allowed(granted) }
         }
+    }
+
+    /// Asks macOS again whether notifications are allowed: you may have changed it in System Settings.
+    func checkAllowed() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            let status = settings.authorizationStatus
+            guard status != .notDetermined else { return } // still asking you
+            Task { @MainActor in self.health.allowed(status != .denied) }
+        }
+    }
+
+    /// Sends it. One that's refused is tried again without its picture, the part most likely to be
+    /// at fault (a full disk, a missing file); if that fails too, it's noted and the panel says so.
+    private func deliver(_ request: UNNotificationRequest) {
+        let center = UNUserNotificationCenter.current()
+        center.add(request) { error in
+            guard let error else { return self.noteSent(nil, request) }
+            guard !request.content.attachments.isEmpty, !Self.isNotAllowed(error),
+                  let plain = request.content.mutableCopy() as? UNMutableNotificationContent else { return self.noteSent(error, request) }
+            plain.attachments = []
+            center.add(UNNotificationRequest(identifier: request.identifier, content: plain, trigger: nil)) { self.noteSent($0, request) }
+        }
+    }
+
+    private static func isNotAllowed(_ error: Error) -> Bool { (error as? UNError)?.code == .notificationsNotAllowed }
+
+    private func noteSent(_ error: Error?, _ request: UNNotificationRequest) {
+        if let error { Self.recordFailure(request.content.title, error) }
+        Task { @MainActor in self.health.sent(failed: error != nil, notAllowed: error.map(Self.isNotAllowed) ?? false) }
     }
 
     /// A category's buttons are fixed, so each resource with a fix gets its own category,
@@ -82,10 +117,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             ], intentIdentifiers: []),
             UNNotificationCategory(identifier: Self.alertCategory, actions: [show, snooze], intentIdentifiers: []),
         ]
+        // With one action macOS shows it as a button on the alert; with more it folds them all
+        // into an Options menu that only appears on hover, where Pause went unseen (2027-01-01).
         let fixes = fixTitles.map { resource, title in
-            UNNotificationCategory(identifier: Self.fixCategory(resource), actions: [
-                UNNotificationAction(identifier: Action.alertFix.rawValue, title: title, options: []), show, snooze,
-            ], intentIdentifiers: [])
+            let fix = UNNotificationAction(identifier: Action.alertFix.rawValue, title: title, options: [])
+            return UNNotificationCategory(identifier: Self.fixCategory(resource),
+                                          actions: soloFixes.contains(resource) ? [fix] : [fix, show, snooze],
+                                          intentIdentifiers: [])
         }
         UNUserNotificationCenter.current().setNotificationCategories(Set(fixed + fixes))
     }
@@ -95,6 +133,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         var info: [String: String] = ["resource": content.resource.rawValue]
         if let a = content.action {
             fixTitles[content.resource] = a.label
+            if a.kind == .pauseBuilds { soloFixes.insert(content.resource) } else { soloFixes.remove(content.resource) }
             registerCategories()
             info["fixKind"] = a.kind.rawValue
             info["fixTarget"] = a.target
@@ -107,7 +146,32 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         n.threadIdentifier = Self.alertCategory
         n.sound = .default
         n.attachments = Self.attachments(Art(content.resource))
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "alert-\(content.resource.rawValue)", content: n, trigger: nil))
+        // A request that reuses a delivered notification's identifier only updates the one
+        // already in Notification Center, with no banner. So each alert gets its own
+        // identifier, and the older alerts for the same resource are cleared first.
+        let base = "alert-\(content.resource.rawValue)"
+        let request = UNNotificationRequest(identifier: "\(base)-\(UUID().uuidString)", content: n, trigger: nil)
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { delivered in
+            let old = delivered.map(\.request.identifier).filter { $0 == base || $0.hasPrefix(base + "-") }
+            center.removeDeliveredNotifications(withIdentifiers: old)
+            self.deliver(request)
+        }
+    }
+
+    /// macOS refused a notification. Kept in a small file, since nothing on screen shows it.
+    private static func recordFailure(_ title: String, _ error: Error) {
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("RamClean") else { return }
+        let line = "\(ISO8601DateFormatter().string(from: Date()))\t\(title)\t\(error.localizedDescription)\n"
+        let file = dir.appendingPathComponent("notification-errors.log")
+        if let handle = try? FileHandle(forWritingTo: file) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(line.utf8))
+        } else {
+            try? Data(line.utf8).write(to: file)
+        }
     }
 
     func suggest(key: String, name: String, body: String) {
@@ -186,7 +250,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         content.userInfo = ["key": key]
         content.sound = nil
         content.attachments = Self.attachments(art)
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        deliver(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
     /// The system moves an attachment's file into its own store, so each send gets a fresh copy.

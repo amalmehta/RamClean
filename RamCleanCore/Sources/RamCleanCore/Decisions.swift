@@ -107,6 +107,30 @@ public enum DiskForecastAlert {
     }
 }
 
+/// When to warn that disk space is going fast (`DiskHistory.fastLoss`).
+public struct FastLossAlert: Equatable, Sendable {
+    public static let repeatGap: TimeInterval = 6 * 3600
+    /// Measuring what grew starts at about the same moment; the alert waits this long to name it.
+    public static let nameWait: TimeInterval = 15 * 60
+    /// And it has to still be going after this long: just after RamClean opens, free space reads low
+    /// until macOS has worked out what it can clear.
+    public static let confirmTime: TimeInterval = 2 * 60
+    private var first: Date?
+
+    public init() {}
+
+    /// Call once per check. `measured`: folders have been measured since space began to go.
+    public mutating func isDue(enabled: Bool, loss: DiskHistory.FastLoss?, measured: Bool, lastSent: Date?, now: Date) -> Bool {
+        guard enabled, loss != nil else { first = nil; return false }
+        if let lastSent, (0..<Self.repeatGap).contains(now.timeIntervalSince(lastSent)) { return false }
+        let since = first ?? now
+        first = since
+        guard now.timeIntervalSince(since) >= (measured ? Self.confirmTime : Self.nameWait) else { return false }
+        first = nil
+        return true
+    }
+}
+
 /// Moving a file off this Mac.
 public enum MovePlan {
     /// Room to leave on the drive after the copy.

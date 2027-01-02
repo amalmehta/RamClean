@@ -35,8 +35,9 @@ public struct FolderSizes: Codable, Equatable, Sendable {
 
     /// Adds up every folder under `roots`. Reads a whole home folder, so give it a background thread.
     /// Installed packages and git data keep the size in `known` while they haven't changed.
+    /// `pace` is called before each folder and may wait (`OverloadPacer`).
     public static func measure(_ roots: [String], free: Int64, known: inout PackageSizes, now: Date = Date(),
-                               workers: Int = FolderSizes.workers) -> FolderSizes {
+                               workers: Int = FolderSizes.workers, pace: () -> Void = {}) -> FolderSizes {
         let lock = NSLock(), before = known
         var own: [String: Int64] = [:]
         var fresh = PackageSizes(), unread: [(path: String, depth: Int, modified: Double)] = []
@@ -45,6 +46,7 @@ public struct FolderSizes: Codable, Equatable, Sendable {
             if bytes > 0 { own[depth <= maxDepth ? path : ancestor(path, levels: depth - maxDepth), default: 0] += bytes }
         }
         DiskScanner.walkFolders(roots, workers: workers, isCancelled: { false }, visit: { _, path, depth, fd, buf in
+            pace()
             var sum: Int64 = 0, subdirs: [String] = [], packages: [String] = []
             DiskScanner.forEachEntry(fd, buffer: buf) { name, type, allocated in
                 sum += allocated
@@ -68,6 +70,7 @@ public struct FolderSizes: Codable, Equatable, Sendable {
         // The new and changed ones, each as a whole: what's inside them isn't worth naming.
         var sums = [Int64](repeating: 0, count: unread.count)
         DiskScanner.walkFolders(unread.map(\.path), workers: workers, isCancelled: { false }, visit: { i, path, _, fd, buf in
+            pace()
             var sum: Int64 = 0, subdirs: [String] = []
             DiskScanner.forEachEntry(fd, buffer: buf) { name, type, allocated in
                 sum += allocated
@@ -124,7 +127,7 @@ public struct PackageSizes: Codable, Equatable, Sendable {
     }
 
     public func save(to url: URL) {
-        if let data = try? HabitStore.encoder.encode(self) { try? data.write(to: url, options: .atomic) }
+        if let data = try? HabitStore.encoder.encode(self) { SafeFile.replace(url, with: data) }
     }
 
     func size(of path: String, modified: Double, now: Date) -> Entry? {
@@ -180,11 +183,11 @@ public struct FolderSizeLog: Codable, Equatable, Sendable {
     public init() {}
 
     public init(contentsOf url: URL) {
-        self = (try? Data(contentsOf: url)).flatMap { try? HabitStore.decoder.decode(Self.self, from: $0) } ?? Self()
+        self = SafeFile.load(Self.self, from: url) ?? Self()
     }
 
     public func save(to url: URL) {
-        if let data = try? HabitStore.encoder.encode(self) { try? data.write(to: url, options: .atomic) }
+        if let data = try? HabitStore.encoder.encode(self) { SafeFile.replace(url, with: data) }
     }
 
     static let maxEntries = 12
@@ -206,6 +209,9 @@ public struct FolderSizeLog: Codable, Equatable, Sendable {
         let age = now.timeIntervalSince(last.date)
         return age >= 86_400 || age < 0 || (age >= 3600 && last.free - free >= Self.suddenLoss)
     }
+
+    /// When the newest measurement was taken.
+    public var latest: Date? { entries.last?.date }
 
     /// Nil until there are two measurements.
     public var growth: DiskGrowth? {

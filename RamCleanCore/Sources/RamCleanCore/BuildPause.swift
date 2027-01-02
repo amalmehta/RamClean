@@ -41,12 +41,16 @@ public struct BuildPauser: Sendable {
     /// Stops a build: the driver first, so it can't start anything new, then what it had started.
     /// Nil when the driver has gone, or its pid now belongs to something else.
     public func pause(_ job: BuildJob, now: Date) -> PausedBuild? {
+        guard let build = plan(job, now: now), send(job.pid, SIGSTOP) else { return nil }
+        for pid in build.pids.dropFirst() { _ = send(pid, SIGSTOP) }
+        return build
+    }
+
+    /// What `pause` would stop, without stopping it.
+    func plan(_ job: BuildJob, now: Date) -> PausedBuild? {
         guard job.pid > 1, isSame(pid: job.pid, startedAt: job.startedAt) else { return nil }
-        guard send(job.pid, SIGSTOP) else { return nil }
-        let rest = job.pids.filter { $0 != job.pid && $0 > 1 }
-        for pid in rest { _ = send(pid, SIGSTOP) }
         return PausedBuild(pid: job.pid, startedAt: job.startedAt, tool: job.tool, label: job.label,
-                           pids: [job.pid] + rest, pausedAt: now)
+                           pids: [job.pid] + job.pids.filter { $0 != job.pid && $0 > 1 }, pausedAt: now)
     }
 
     /// Continues everything that was stopped, children before the driver. Safe to call when the
@@ -106,18 +110,29 @@ public enum BuildPause {
                 + "Anything waiting on a paused build waits too.")
     }
 
+    /// Pauses `jobs`, remembering them before the first one is stopped: a crash in between then
+    /// leaves builds on the list that were never stopped, which continuing doesn't harm, and never
+    /// one that's stopped and forgotten. Nil, with nothing stopped, when the list can't be saved.
+    public static func pause(_ jobs: [BuildJob], with pauser: BuildPauser, alreadyPaused: [PausedBuild], savedTo url: URL, now: Date) -> [PausedBuild]? {
+        let planned = jobs.compactMap { pauser.plan($0, now: now) }
+        guard !planned.isEmpty else { return [] }
+        guard save(alreadyPaused + planned, to: url) else { return nil }
+        let stopped = jobs.compactMap { pauser.pause($0, now: now) }
+        if stopped.count < planned.count { save(alreadyPaused + stopped, to: url) }
+        return stopped
+    }
+
     // MARK: The saved list
 
     public static func load(from url: URL) -> [PausedBuild] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([PausedBuild].self, from: data)) ?? []
+        SafeFile.load([PausedBuild].self, from: url, decoder: JSONDecoder()) ?? []
     }
 
-    /// Written before anything else happens after a pause, so a crash can't lose track of it.
-    /// An empty list removes the file.
-    public static func save(_ paused: [PausedBuild], to url: URL) {
-        if paused.isEmpty { try? FileManager.default.removeItem(at: url); return }
-        guard let data = try? JSONEncoder().encode(paused) else { return }
-        try? data.write(to: url, options: .atomic)
+    /// An empty list removes the file. False when it couldn't be saved.
+    @discardableResult
+    public static func save(_ paused: [PausedBuild], to url: URL) -> Bool {
+        if paused.isEmpty { try? FileManager.default.removeItem(at: url); return true }
+        guard let data = try? JSONEncoder().encode(paused) else { return false }
+        return SafeFile.replace(url, with: data)
     }
 }

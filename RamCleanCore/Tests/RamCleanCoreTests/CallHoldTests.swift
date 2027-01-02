@@ -43,6 +43,10 @@ final class CallHoldTests: XCTestCase {
         XCTAssertTrue(hold.update(micInUse: true, now: at(CallHold.longest * 3 + 20)), "a new call holds again")
     }
 
+    func testThePanelLineNamesTheApp() {
+        XCTAssertEqual(CallHold.note("Zoom"), "Holding questions while Zoom uses the microphone")
+    }
+
     func testTheMonitorReportsWhatIsTakingSoundIn() {
         let monitor = AudioMonitor(source: { [1] }, micSource: { [2, 3] })
         XCTAssertEqual(monitor.micPids(), [], "nothing until the first read")

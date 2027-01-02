@@ -50,6 +50,12 @@ final class PageTests: XCTestCase {
     func testModel() throws { try main(.model, shows: ["Your answers", "40", "Right on answers", "Recent answers"]) }
 
     func testMenuBarPanel() throws { try page("menu-bar", MenuBarView(), shows: ["Spotify", "Slack", "Quit all 2", "Quit any app", "Preview quit"]) }
+    /// On a call, the panel says why RamClean has gone quiet.
+    func testMenuBarSaysQuestionsAreHeld() throws {
+        model.heldForCall = "Zoom"
+        try page("menu-bar-held", MenuBarView(), shows: ["Holding questions while Zoom uses the microphone", "Spotify"])
+    }
+
     /// With more builds than the limit, the panel can pause the newest ones, really stopping them.
     func testMenuBarPausesBuilds() throws {
         // Not changed here: that would start a real check, and pausing would reach this Mac's own builds.

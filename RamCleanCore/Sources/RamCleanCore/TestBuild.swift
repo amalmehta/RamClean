@@ -35,7 +35,7 @@ public struct BackgroundAppLog: Codable, Equatable, Sendable {
     public init(since: Date) { self.since = since }
 
     public init(contentsOf url: URL, now: Date) {
-        self = (try? Data(contentsOf: url)).flatMap { try? HabitStore.decoder.decode(Self.self, from: $0) } ?? Self(since: now)
+        self = SafeFile.load(Self.self, from: url, now: now) ?? Self(since: now)
     }
 
     /// Notes what's running, once a day each. True when something changed.
@@ -49,7 +49,7 @@ public struct BackgroundAppLog: Codable, Equatable, Sendable {
     }
 
     public func save(to url: URL) {
-        if let data = try? HabitStore.encoder.encode(self) { try? data.write(to: url, options: .atomic) }
+        if let data = try? HabitStore.encoder.encode(self) { SafeFile.replace(url, with: data) }
     }
 }
 

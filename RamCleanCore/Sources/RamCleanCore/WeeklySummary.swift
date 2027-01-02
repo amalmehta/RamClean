@@ -42,7 +42,7 @@ public struct WeeklySummary: Equatable, Sendable {
 
     public static let topCount = 5
     /// Kinds that never change a summary: most of the log.
-    public static let uncounted: Set<HabitEventKind> = [.activated, .launched, .terminated, .thresholdAlert, .suggested]
+    public static let uncounted: Set<HabitEventKind> = [.activated, .launched, .terminated, .thresholdAlert, .suggested, .reopened]
 
     public init(interval: DateInterval) { self.interval = interval }
 

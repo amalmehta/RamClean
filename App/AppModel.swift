@@ -143,6 +143,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var extraBuilds = 0
     /// Builds RamClean has paused and owes a restart; saved so a crash can't leave them stopped.
     @Published private(set) var pausedBuilds: [PausedBuild] = []
+    /// Why notifications aren't reaching you, for the menu bar panel; nil when they are.
+    @Published var notificationTrouble: NotificationTrouble?
     private let buildPauser = BuildPauser()
     private var pausedBuildsURL: URL { dataDirectory.appendingPathComponent("paused-builds.json") }
     private var cpuHistory = CPUHistory()
@@ -159,6 +161,8 @@ final class AppModel: ObservableObject {
     /// Restarted since you left, for the one notice when you're back.
     var awayRestartsDone: [(name: String, freed: UInt64)] = []
     private static let lastForecastKey = "RamCleanLastDiskForecastAlert"
+    private static let lastFastLossKey = "RamCleanLastFastDiskLossAlert"
+    private var fastLossAlert = FastLossAlert()
     /// Reading every process, the system numbers and Core Audio takes 50–150 ms per check
     /// (nearly a second the first time), so it happens here rather than on the main thread.
     /// A check that's still running when the next is due is skipped, so a busy Mac only makes
@@ -178,8 +182,15 @@ final class AppModel: ObservableObject {
     /// Held for as long as RamClean runs.
     private var awake: NSObjectProtocol?
     private var calm = false
+    /// Far more wants the cores than there are: checks come less often, and measuring folders waits.
+    private(set) var overload = OverloadWatch()
+    private var memoryCritical = false
+    /// Since when folders have been due for measuring, while an overload puts it off.
+    var measureDueSince: Date?
     private var uiStale = false, wasVisible = false
     private var timer: Timer?
+    private var checkEvery: TimeInterval = 15
+    private var lastBeat = -TimeInterval.infinity
     /// Screen locked, display asleep, or another user switched in: checks relax to once a minute.
     private var screenLocked = false, screensAsleep = false, sessionInactive = false
     private var away: Bool { screenLocked || screensAsleep || sessionInactive }
@@ -262,6 +273,11 @@ final class AppModel: ObservableObject {
         started = true
         notifier.onAction = { [weak self] action, info in self?.handle(action, info: info) }
         notifier.setUp()
+        notifier.onTrouble = { [weak self] in self?.notificationTrouble = $0 }
+        if let closed = CloseReport.take(from: dataDirectory) {
+            habitStore.log(.reopened, key: "com.amalmehta.RamClean", name: "RamClean", detail: closed.reason, at: closed.date)
+            refreshEvents()
+        }
         restoreLeftoverEase()
         resumeAllBuilds() // anything a crash left paused
         observeWorkspace()
@@ -291,13 +307,27 @@ final class AppModel: ObservableObject {
     private func scheduleTimer() {
         timer?.invalidate()
         let schedule = CheckSchedule(every: prefs.checkInterval, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, away: away,
-                                     calm: calm && !uiVisible)
+                                     calm: calm && !uiVisible, overloaded: overload.isOverloaded && !memoryCritical)
+        checkEvery = schedule.interval
+        beat()
         let t = Timer(timeInterval: schedule.interval, repeats: true) { [weak self] _ in
+            // Straight from the timer, not in a task: those wait while one of RamClean's own
+            // questions is on screen, and that isn't a freeze.
+            MainActor.assumeIsolated { self?.beat() }
             Task { @MainActor in self?.tick() }
         }
         t.tolerance = schedule.tolerance
         RunLoop.main.add(t, forMode: .common)
         timer = t
+    }
+
+    /// Tells the Keeper the main thread is alive.
+    private func beat() {
+        let now = ProcessInfo.processInfo.systemUptime
+        // A second's slack, as timers don't fire on the dot.
+        guard started, now - lastBeat >= Heartbeat.spacing - 1 else { return }
+        lastBeat = now
+        Heartbeat(pid: getpid(), at: now, every: checkEvery).save(in: dataDirectory)
     }
 
     /// Follows whether anyone is at the Mac. Coming back reschedules and checks at once, so
@@ -335,7 +365,7 @@ final class AppModel: ObservableObject {
             // Checks may be 30 s apart when things were calm; they aren't now.
             Task { @MainActor in
                 guard let self else { return }
-                self.setCalm(false)
+                self.setPace(calm: false, nil)
                 self.tick()
             }
         }
@@ -343,9 +373,16 @@ final class AppModel: ObservableObject {
         pressureSource = source
     }
 
-    private func setCalm(_ now: Bool) {
-        guard now != calm else { return }
-        calm = now
+    /// Reschedules only on a change. While memory is critical an overload doesn't slow the checks:
+    /// running out is worse than the little each one costs.
+    private func setPace(calm nowCalm: Bool, _ s: SystemSnapshot?) {
+        let wasSlowed = overload.isOverloaded && !memoryCritical
+        if let s {
+            overload.update(loadPerCore: Ease.loadPerCore() ?? 0)
+            memoryCritical = s.pressure == .critical
+        }
+        guard nowCalm != calm || (overload.isOverloaded && !memoryCritical) != wasSlowed else { return }
+        calm = nowCalm
         scheduleTimer()
     }
 
@@ -380,6 +417,7 @@ final class AppModel: ObservableObject {
                         if !visible { self.relief.windowClosed(now: Date()) }
                         if self.calm { self.scheduleTimer() }
                     }
+                    if visible { self.notifier.checkAllowed() }
                     self.live.run(visible)
                     guard visible, self.uiStale else { return }
                     self.uiStale = false
@@ -458,7 +496,8 @@ final class AppModel: ObservableObject {
         creditForeground(now: now)
         let averages = cpuHistory.record(groups, now: now)
         let assessor = Assessor(prefs: prefs, frontmostKey: frontmost?.key, selfBundleID: Bundle.main.bundleIdentifier,
-                                audioPIDs: audio, activeWork: busy, cpuAverages: averages, now: now)
+                                audioPIDs: audio, activeWork: busy, cpuAverages: averages,
+                                unsettled: cpuHistory.unsettled, now: now)
         let store = habitStore, model = model
         let days = store.recentDays(now)
         let result = assessor.assess(groups, stats: { store.stats(for: $0, now: now, days: days) }, score: { model.score($0) })
@@ -466,7 +505,7 @@ final class AppModel: ObservableObject {
         system = snapshot
         menuBar.update(snapshot)
         live.note(snapshot)
-        setCalm(CheckSchedule.isCalm(snapshot, prefs: prefs))
+        setPace(calm: CheckSchedule.isCalm(snapshot, prefs: prefs), snapshot)
         assessments = result
         // Only Dock apps: a quit is learned from only for those, and every other group (hundreds of
         // background processes) was copied in on each check and never taken out.
@@ -486,7 +525,7 @@ final class AppModel: ObservableObject {
         diskFullInDays = diskHistory.daysUntil(free: floor, now: now)
         measureFoldersIfDue(free: snapshot.diskFree, now: now)
         forgetGoneAppsIfDue(now: now)
-        if !notificationsPaused, !holdingForCall { checkDiskForecast(snapshot, now: now) }
+        if !notificationsPaused, !holdingForCall, !checkFastDiskLoss(snapshot, now: now) { checkDiskForecast(snapshot, now: now) }
         for (r, outcome) in kills.expire(now: now) { resolve(r, outcome, at: now) }
         learnSettledQuits(now: now)
         habitStore.saveIfDue(now: now)
@@ -858,6 +897,21 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Warns when free space is going within hours, naming what grew once that's been measured.
+    /// True when it did, so the slower forecast doesn't say the same again.
+    private func checkFastDiskLoss(_ s: SystemSnapshot, now: Date) -> Bool {
+        let loss = diskHistory.fastLoss(free: s.diskFree, now: now)
+        let measured = loss.map { l in !measuringFolders && folderSizes.latest.map { $0 >= l.since } ?? false } ?? false
+        let last = UserDefaults.standard.object(forKey: Self.lastFastLossKey) as? Date
+        // Over its line the disk has its own alert.
+        let enabled = prefs.alertsEnabled && !thresholds.isOver(.disk, s) && !thresholds.isSnoozed(.disk, now: now)
+        guard fastLossAlert.isDue(enabled: enabled, loss: loss, measured: measured, lastSent: last, now: now), let loss else { return false }
+        UserDefaults.standard.set(now, forKey: Self.lastFastLossKey)
+        UserDefaults.standard.set(now, forKey: Self.lastForecastKey)
+        sendAlert(AlertRecommender.diskFastLoss(s, diskReport?.droppingMissing(), growth: measured ? diskGrowth : nil, loss: loss, now: now))
+        return true
+    }
+
     /// Warns, at most once a day, when the disk will reach its alert line within three days at
     /// the current rate, naming what to clear from the last scan, before it's an emergency.
     private func checkDiskForecast(_ s: SystemSnapshot, now: Date) {
@@ -883,6 +937,10 @@ final class AppModel: ObservableObject {
     func pauseExtraBuilds() {
         let now = Date()
         let stopped = stopExtraBuilds(now: now)
+        guard let stopped else {
+            notifier.problem("Couldn't pause builds", "RamClean couldn't save which ones it would stop, so it left them running. Your disk may be full.")
+            return
+        }
         guard !stopped.isEmpty else {
             notifier.problem("Nothing to pause", "No more builds than your limit are running now.")
             return
@@ -893,13 +951,13 @@ final class AppModel: ObservableObject {
         refreshEvents()
     }
 
-    /// Stops them and remembers them, with no notice. Returns the ones that were stopped.
-    func stopExtraBuilds(now: Date) -> [PausedBuild] {
+    /// Remembers them and stops them, with no notice. Returns the ones that were stopped, or nil
+    /// when they couldn't be remembered, and so were left running.
+    func stopExtraBuilds(now: Date) -> [PausedBuild]? {
         let extras = BuildPause.extras(BuildLoad.withDetails(builds), limit: Int(prefs.maxBuildsAtOnce))
-        let stopped = extras.compactMap { buildPauser.pause($0, now: now) }
+        guard let stopped = BuildPause.pause(extras, with: buildPauser, alreadyPaused: pausedBuilds, savedTo: pausedBuildsURL, now: now) else { return nil }
         guard !stopped.isEmpty else { return [] }
         pausedBuilds += stopped
-        BuildPause.save(pausedBuilds, to: pausedBuildsURL)
         builds.removeAll { b in stopped.contains { $0.pid == b.pid } }
         return stopped
     }
@@ -1285,9 +1343,11 @@ final class AppModel: ObservableObject {
 
     private static let prefsKey = "RamCleanPreferences"
     private static func loadPrefs() -> Preferences {
-        guard let data = UserDefaults.standard.data(forKey: prefsKey),
-              let p = try? JSONDecoder().decode(Preferences.self, from: data) else { return Preferences() }
-        return p
+        guard let data = UserDefaults.standard.data(forKey: prefsKey) else { return Preferences() }
+        if let p = try? JSONDecoder().decode(Preferences.self, from: data) { return p }
+        // Your settings and always-keep list, unreadable: kept, as the next change saves over them.
+        UserDefaults.standard.set(data, forKey: prefsKey + ".damaged")
+        return Preferences()
     }
     private static func savePrefs(_ p: Preferences) {
         if let data = try? JSONEncoder().encode(p) { UserDefaults.standard.set(data, forKey: prefsKey) }

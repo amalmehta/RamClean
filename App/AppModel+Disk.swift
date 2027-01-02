@@ -70,22 +70,27 @@ extension AppModel {
     /// Measures where the disk space is once a day, and again when a lot goes at once, so an alert
     /// can name what grew (`FolderSizeLog`). Takes minutes on a big home folder: it reads two
     /// folders at a time to leave the Mac free, and at background priority macOS held its disk reads
-    /// back so much that it took over half an hour.
+    /// back so much that it took over half an hour. Put off, or paused part-way, while the Mac is overloaded.
     func measureFoldersIfDue(free: Int64, now: Date) {
-        guard !measuringFolders, folderSizes.isDue(free: free, now: now) else { return }
+        guard !measuringFolders else { return }
+        guard folderSizes.isDue(free: free, now: now) else { measureDueSince = nil; return }
+        let dueSince = measureDueSince ?? now
+        measureDueSince = dueSince
+        guard MeasureStart.isAllowed(overloaded: overload.isOverloaded, dueSince: dueSince, now: now) else { return }
+        measureDueSince = nil
         measuringFolders = true
         let roots = FolderSizes.roots(includeProtected: UserDefaults.standard.bool(forKey: Self.scannedProtectedKey))
         let packagesURL = dataDirectory.appendingPathComponent("package-sizes.json")
         DispatchQueue.global(qos: .utility).async {
-            let start = Date()
+            let start = Date(), pacer = OverloadPacer()
             // Only in memory while measuring.
             let sizes = autoreleasepool {
                 var known = PackageSizes(contentsOf: packagesURL)
-                let sizes = FolderSizes.measure(roots, free: free, known: &known, now: now)
+                let sizes = FolderSizes.measure(roots, free: free, known: &known, now: now, pace: pacer.pace)
                 known.save(to: packagesURL)
                 return sizes
             }
-            Logger(subsystem: "com.amalmehta.RamClean", category: "disk").notice("Measured folders in \(Int(Date().timeIntervalSince(start))) s")
+            Logger(subsystem: "com.amalmehta.RamClean", category: "disk").notice("Measured folders in \(Int(Date().timeIntervalSince(start))) s, \(Int(pacer.waited)) s of it waiting out an overload")
             MemoryFootprint.returnFreePages()
             DispatchQueue.main.async {
                 self.measuringFolders = false

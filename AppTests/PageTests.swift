@@ -78,7 +78,7 @@ final class PageTests: XCTestCase {
         XCTAssertGreaterThan(try orangePixels(), 5_000, "the button is filled orange, not red or grey")
 
         model.show(builds: jobs) // only these, whatever else is running
-        XCTAssertEqual(model.stopExtraBuilds(now: Date()).map(\.pid), Array(pids.dropFirst(limit)), "the oldest keep going")
+        XCTAssertEqual(model.stopExtraBuilds(now: Date())?.map(\.pid), Array(pids.dropFirst(limit)), "the oldest keep going")
         XCTAssertEqual(pids.map(Self.isStopped), jobs.indices.map { $0 >= limit })
         XCTAssertEqual(model.extraBuilds, 0)
         try page("menu-bar-paused", MenuBarView(), shows: ["Resume 2 paused builds"])

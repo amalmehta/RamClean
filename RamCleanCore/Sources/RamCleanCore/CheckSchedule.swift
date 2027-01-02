@@ -15,6 +15,10 @@ public struct CheckSchedule: Equatable, Sendable {
     /// While memory is fine and nothing of RamClean's is on screen.
     public static let calmInterval: TimeInterval = 30
 
+    /// While the Mac is overloaded: each check then takes time from whatever you're waiting for,
+    /// and everything it looks at is measured over minutes anyway.
+    public static let overloadedInterval: TimeInterval = 30
+
     /// Nothing is near a line RamClean would act on. macOS signals memory pressure by itself,
     /// which brings the next check forward, so checking less often then misses nothing.
     public static func isCalm(_ s: SystemSnapshot, prefs: Preferences) -> Bool {
@@ -23,9 +27,10 @@ public struct CheckSchedule: Equatable, Sendable {
             && s.cpuPercent < min(70, prefs.cpuAlertPercent - 10)
     }
 
-    public init(every setting: TimeInterval, lowPower: Bool, away: Bool, calm: Bool = false) {
+    public init(every setting: TimeInterval, lowPower: Bool, away: Bool, calm: Bool = false, overloaded: Bool = false) {
         var interval = max(5, setting)
         if calm { interval = max(Self.calmInterval, interval) }
+        if overloaded { interval = max(Self.overloadedInterval, interval) }
         if lowPower || away { interval = max(Self.relaxedInterval, interval) }
         self.interval = interval
         self.tolerance = interval * 0.1

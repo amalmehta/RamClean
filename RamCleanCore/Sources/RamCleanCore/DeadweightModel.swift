@@ -70,7 +70,12 @@ public final class DeadweightModel {
         fileURL = directory.appendingPathComponent("training.jsonl")
         savedURL = directory.appendingPathComponent("model.json")
         if let data = try? Data(contentsOf: fileURL) {
-            examples = data.split(separator: 0x0A).compactMap { try? HabitStore.decoder.decode(TrainingExample.self, from: Data($0)) }
+            var damaged: [Data] = []
+            for line in data.split(separator: 0x0A) {
+                if let e = try? HabitStore.decoder.decode(TrainingExample.self, from: Data(line)) { examples.append(e) } else { damaged.append(Data(line)) }
+            }
+            // Out of the way, so trimming the file later doesn't erase them. Only once they're safe elsewhere.
+            if !damaged.isEmpty, SafeFile.keepDamaged(damaged, of: fileURL) { persist() }
         }
         refreshCounts()
         // Compiled Core ML model of earlier versions.
@@ -240,7 +245,7 @@ public final class DeadweightModel {
         s.message = "Trained on \(rows.count) answers"
         setStatus(s, model: m)
         if let data = try? HabitStore.encoder.encode(SavedModel(digest: Self.digest(rows), status: s, model: m)) {
-            try? data.write(to: savedURL, options: .atomic)
+            SafeFile.replace(savedURL, with: data)
         }
         return s
     }

@@ -38,6 +38,19 @@ struct MenuBarView: View {
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     .help("\"Quit…?\", the weekly summary, the disk forecast and stopped-responding notices wait until the microphone is let go, for two hours at most. Alerts that the Mac is struggling still come. Turn this off in Settings → General.")
             }
+            if let trouble = model.notificationTrouble {
+                HStack(alignment: .firstTextBaseline) {
+                    Label(trouble.text, systemImage: "bell.slash")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Open Settings…") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") { NSWorkspace.shared.open(url) }
+                    }
+                    .controlSize(.small)
+                    .accessibilityLabel("Open notification settings")
+                }
+            }
             let swollen = apps.filter { model.grown[$0.group.habitKey] != nil && !model.quitting.contains($0.group.habitKey) }
                 .sorted { model.grown[$0.group.habitKey]!.freed > model.grown[$1.group.habitKey]!.freed }
             if !swollen.isEmpty {

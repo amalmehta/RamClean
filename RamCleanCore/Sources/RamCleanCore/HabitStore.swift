@@ -56,6 +56,8 @@ public enum HabitEventKind: String, Codable, Sendable {
     /// You quit a protected app from RamClean: your choice, not an answer about whether it's
     /// deadweight. Logged once it has exited, with the memory it was using.
     case quitByChoice
+    /// RamClean itself closed without you choosing Quit, and RamClean Keeper opened it again.
+    case reopened
 }
 
 public struct HabitEvent: Codable, Equatable, Sendable, Identifiable {
@@ -346,7 +348,7 @@ public final class HabitStore {
         let routine = cutoff(routineDays), notice = cutoff(noticeDays)
         var before: [String: [UInt8]] = [:]
         for k in routineKinds { before[k.rawValue] = routine }
-        for k in [HabitEventKind.suggested, .thresholdAlert, .eased] { before[k.rawValue] = notice }
+        for k in [HabitEventKind.suggested, .thresholdAlert, .eased, .reopened] { before[k.rawValue] = notice }
         let kindMark = Array("\"kind\":\"".utf8), dateMark = Array("\"date\":\"".utf8)
         var out = Data(capacity: data.count)
         data.withUnsafeBytes { (all: UnsafeRawBufferPointer) in

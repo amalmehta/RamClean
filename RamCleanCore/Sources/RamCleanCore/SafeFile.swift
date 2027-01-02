@@ -45,6 +45,23 @@ enum SafeFile {
         }
     }
 
+    /// Reads a saved file. One that's there but can't be read is set aside rather than left for the
+    /// next save to replace with an empty one. Not for lists that are only remembered to save time.
+    static func load<T: Decodable>(_ type: T.Type, from url: URL, decoder: JSONDecoder = HabitStore.decoder, now: Date = Date()) -> T? {
+        if let data = try? Data(contentsOf: url), let value = try? decoder.decode(type, from: data) { return value }
+        if FileManager.default.fileExists(atPath: url.path) { setAside(url, now: now) }
+        return nil
+    }
+
+    /// Lines of a log that couldn't be read, kept in a file of their own beside it. False when they
+    /// couldn't be, and so are still only in the log.
+    static func keepDamaged(_ lines: [Data], of url: URL, now: Date = Date()) -> Bool {
+        let aside = url.deletingPathExtension().appendingPathExtension("damaged-\(Int(now.timeIntervalSince1970)).\(url.pathExtension)")
+        guard append(Data(lines.joined(separator: [0x0A])), to: aside) else { return false }
+        log.error("\(lines.count) lines of \(url.lastPathComponent, privacy: .public) couldn't be read; kept in \(aside.lastPathComponent, privacy: .public)")
+        return true
+    }
+
     /// Moves a file RamClean can't read out of the way instead of overwriting it, so what was in
     /// it can still be recovered. Returns where it went.
     @discardableResult

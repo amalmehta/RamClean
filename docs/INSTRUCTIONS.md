@@ -55,7 +55,7 @@ To time a real disk scan of your home folder, step by step:
 cd RamCleanCore && RAMCLEAN_BENCH=1 swift test --filter ScanBenchmark
 ```
 
-The 318 core tests (5 opt-in benchmarks are skipped) cover easing (which apps are slowed, that they stay eased while slowed, and when they're restored), automatic cleaning (when it runs, making room when a heavy app opens, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
+The 345 core tests (5 opt-in benchmarks are skipped) cover easing (which apps are slowed, that they stay eased while slowed, and when they're restored), automatic cleaning (when it runs, making room when a heavy app opens, which apps and folders it may touch, its notification, and that its quits never count as your answers), licensing against a fake licence server (trial, activation, offline grace, refunds, deactivation), process grouping (helpers, and Claude Code inside Terminal), every protection rule, the habit log, the rule-of-thumb score, training (including apps it has never seen and the "regret" relabel), the notification policy (thresholds and cooldowns), loading preferences, the disk scanner on a fake home folder (including stale projects, unused apps and old downloads, and never active work), threshold alerts (sustain, repeat, recovery, snooze) and their recommendation text, the "why" text for each app, and a live smoke test of the samplers on this Mac.
 
 To check every page of the app with sample data (it reads what each page shows, without running RamClean):
 
@@ -65,7 +65,7 @@ To check every page of the app with sample data (it reads what each page shows, 
 
 ## Using it
 
-**Always open.** With this on (setup sheet, or Settings → General), a small helper called RamClean Keeper opens RamClean at login, and again within seconds if it crashes or something else closes it, including Quit in the Dock. ⌘Q only closes the windows. To really quit, use the power button in the menu bar panel or ⌥⌘Q: it then stays closed until you open it or log in again. RamClean has to be in an Applications folder. If it keeps failing to start, the Keeper waits longer between tries, up to 5 minutes. To see what it did:
+**Always open.** With this on (setup sheet, or Settings → General), a small helper called RamClean Keeper opens RamClean at login, and again within seconds if it crashes or something else closes it, including Quit in the Dock. ⌘Q only closes the windows. To really quit, use the power button in the menu bar panel or ⌥⌘Q: it then stays closed until you open it or log in again. RamClean has to be in an Applications folder. If it keeps failing to start, the Keeper waits longer between tries, up to 5 minutes. To see what it did: If RamClean stops responding for 10 minutes (20 on an overloaded Mac), the helper closes it and opens it again. The Activity Log says each time why it had closed.
 
 ```bash
 log show --last 1d --info --predicate 'subsystem == "com.amalmehta.RamClean"'
@@ -76,7 +76,7 @@ log show --last 1d --info --predicate 'subsystem == "com.amalmehta.RamClean"'
 **Threshold alerts.** RamClean notifies you when:
 - memory is at least **85%** used and macOS says it's short, or it's **95%** used (or pressure is critical)
 - CPU stays at **97%** or more for **2 minutes**
-- the disk is **99%** full
+- the disk is **99%** full, or 10 GB or more (and 30% of what was free) has gone within four hours and the rest would go within twelve
 
 Each alert names what to do: the idle apps to quit (with how much they'd free), the busiest app if nothing is idle, or what to clear on disk.
 
@@ -204,6 +204,10 @@ Everything stays in `~/Library/Application Support/RamClean/`. The only things s
 | `meta.json` | When RamClean started watching |
 | `disk-report.json` | The last disk scan, so "What to clear" opens instantly |
 | `scan-memory.json` | What the last walk of your home folder found (used when Spotlight isn't indexing it) and the last list of unavailable simulators, so refreshes don't redo them |
+| `heartbeat` | A sign of life about once a minute, so RamClean Keeper can tell if RamClean has frozen |
+| `last-close.json`, `quit-note` | Why RamClean last closed without you quitting it, until it's in the Activity Log |
+| `notification-errors.log` | Notifications macOS refused, if any |
+| `….damaged-….json` | A file RamClean couldn't read, kept in case you want it back |
 | `folder-sizes.json` | How big your biggest folders were on the last few days, to name what grew |
 | `package-sizes.json` | Remembered sizes of installed packages and git data, so measuring is faster |
 | `background-apps.json` | When menu bar and background apps last ran |

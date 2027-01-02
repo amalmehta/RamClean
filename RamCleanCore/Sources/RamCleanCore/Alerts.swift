@@ -48,11 +48,13 @@ public struct ThresholdMonitor {
         }
     }
 
-    func isOver(_ r: Resource, _ s: SystemSnapshot) -> Bool {
+    public func isOver(_ r: Resource, _ s: SystemSnapshot) -> Bool {
         let level = Self.level(r, s), line = threshold(r)
         guard r == .memory, s.pressure == .normal else { return level >= line }
         return level >= max(line, Self.nearlyFull)
     }
+
+    public func isSnoozed(_ r: Resource, now: Date) -> Bool { states[r]?.snoozedUntil.map { now < $0 } ?? false }
 
     public mutating func snooze(_ r: Resource, until date: Date) {
         states[r, default: State()].snoozedUntil = date
@@ -248,6 +250,16 @@ public enum AlertRecommender {
         let when = days < 1.5 ? "about a day" : "about \(Int(days.rounded())) days"
         content.title = "Disk will be full in \(when)"
         content.body = "Free space is shrinking by \(HumanFormat.bytes(UInt64(lossPerDay))) a day. " + content.body
+        return content
+    }
+
+    /// Free space dropping within hours, whatever the alert line says.
+    public static func diskFastLoss(_ s: SystemSnapshot, _ report: DiskReport?, growth: DiskGrowth? = nil,
+                                    loss: DiskHistory.FastLoss, now: Date) -> AlertContent {
+        var content = disk(s, report, growth: growth)
+        let hours = Int((now.timeIntervalSince(loss.since) / 3600).rounded())
+        content.title = "Disk space is going fast"
+        content.body = "\(HumanFormat.bytes(UInt64(loss.lost))) went in the last \(hours <= 1 ? "hour" : "\(hours) hours"). " + content.body
         return content
     }
 

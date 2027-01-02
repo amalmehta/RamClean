@@ -46,15 +46,48 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     /// Called with the button tapped and the notification's userInfo.
     var onAction: ((Action, [AnyHashable: Any]) -> Void)?
-    @MainActor private(set) var authorized = false
+    /// Called when notifications stop or start reaching you.
+    var onTrouble: ((NotificationTrouble?) -> Void)?
+    @MainActor private var health = NotificationHealth() {
+        didSet { if health.trouble != oldValue.trouble { onTrouble?(health.trouble) } }
+    }
 
     func setUp() {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         registerCategories()
         center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-            Task { @MainActor in self.authorized = granted }
+            Task { @MainActor in self.health.allowed(granted) }
         }
+    }
+
+    /// Asks macOS again whether notifications are allowed: you may have changed it in System Settings.
+    func checkAllowed() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            let status = settings.authorizationStatus
+            guard status != .notDetermined else { return } // still asking you
+            Task { @MainActor in self.health.allowed(status != .denied) }
+        }
+    }
+
+    /// Sends it. One that's refused is tried again without its picture, the part most likely to be
+    /// at fault (a full disk, a missing file); if that fails too, it's noted and the panel says so.
+    private func deliver(_ request: UNNotificationRequest) {
+        let center = UNUserNotificationCenter.current()
+        center.add(request) { error in
+            guard let error else { return self.noteSent(nil, request) }
+            guard !request.content.attachments.isEmpty, !Self.isNotAllowed(error),
+                  let plain = request.content.mutableCopy() as? UNMutableNotificationContent else { return self.noteSent(error, request) }
+            plain.attachments = []
+            center.add(UNNotificationRequest(identifier: request.identifier, content: plain, trigger: nil)) { self.noteSent($0, request) }
+        }
+    }
+
+    private static func isNotAllowed(_ error: Error) -> Bool { (error as? UNError)?.code == .notificationsNotAllowed }
+
+    private func noteSent(_ error: Error?, _ request: UNNotificationRequest) {
+        if let error { Self.recordFailure(request.content.title, error) }
+        Task { @MainActor in self.health.sent(failed: error != nil, notAllowed: error.map(Self.isNotAllowed) ?? false) }
     }
 
     /// A category's buttons are fixed, so each resource with a fix gets its own category,
@@ -122,9 +155,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         center.getDeliveredNotifications { delivered in
             let old = delivered.map(\.request.identifier).filter { $0 == base || $0.hasPrefix(base + "-") }
             center.removeDeliveredNotifications(withIdentifiers: old)
-            center.add(request) { error in
-                if let error { Self.recordFailure(request.content.title, error) }
-            }
+            self.deliver(request)
         }
     }
 
@@ -219,7 +250,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         content.userInfo = ["key": key]
         content.sound = nil
         content.attachments = Self.attachments(art)
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        deliver(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
     /// The system moves an attachment's file into its own store, so each send gets a fresh copy.

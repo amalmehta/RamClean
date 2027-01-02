@@ -47,6 +47,7 @@ final class AlwaysOpen: ObservableObject {
     /// Called once at launch: makes sure the Keeper is watching this copy.
     func start() {
         QuitMarker.standard.clear()
+        QuitNote(directory: QuitMarker.standard.url.deletingLastPathComponent()).clear()
         let hadLoginItem = SMAppService.mainApp.status == .enabled
         // `--keep-open` comes from scripts/build.sh --install.
         if CommandLine.arguments.contains("--keep-open") || (hadLoginItem && !isOn && Self.isInstalled) {
@@ -128,7 +129,21 @@ final class AlwaysOpen: ObservableObject {
             QuitMarker.standard.write(.user)
         } else if Self.sessionIsEnding {
             QuitMarker.standard.write(.sessionEnding)
+        } else {
+            QuitNote(directory: QuitMarker.standard.url.deletingLastPathComponent()).write(Self.whoAsked)
         }
+    }
+
+    /// Who sent the quit request being answered, for the Activity Log.
+    private static var whoAsked: String {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent, event.eventID == AEEventID(kAEQuitApplication) else {
+            return "It quit without being asked to from outside"
+        }
+        let pid = event.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value ?? 0
+        var name = [CChar](repeating: 0, count: 256)
+        if let app = NSRunningApplication(processIdentifier: pid)?.localizedName { return "\(app) asked it to quit" }
+        if pid > 0, proc_name(pid, &name, UInt32(name.count)) > 0 { return "\(String(cString: name)) asked it to quit" }
+        return "Another app asked it to quit"
     }
 
     /// macOS gives a reason in the quit request it sends at logout, restart and shutdown, and only then.

@@ -86,6 +86,54 @@ public struct ThresholdMonitor {
     }
 }
 
+/// Decides when "too many builds at once" is due from the number of builds alone.
+///
+/// The CPU line can't be relied on for this: with builds fighting over the cores, CPU hovers
+/// around the line and keeps restarting its two-minute count (18 minutes at a 97% line with no
+/// alert, 2026-12-31). So the count is watched by itself:
+/// - more builds than the limit for `wait` in a row, so a build that starts and ends doesn't fire;
+/// - while it stays over, again at most every `alertRepeatMinutes`;
+/// - after dropping back to the limit the next crossing alerts, but never within `minimumGap`
+///   of the last one, so builds finishing and starting around the limit don't nag.
+public struct BuildCountMonitor {
+    public var prefs: Preferences
+    public static let wait: TimeInterval = 60
+    public static let minimumGap: TimeInterval = 600
+    private var overSince: Date?
+    private var lastAlert: Date?
+    private var recovered = true
+    private var snoozedUntil: Date?
+
+    public init(prefs: Preferences) { self.prefs = prefs }
+
+    public mutating func snooze(until date: Date) { snoozedUntil = date }
+
+    /// The alert just went out another way (the CPU line was crossed): don't send it twice.
+    public mutating func noteAlert(now: Date) { lastAlert = now; recovered = false }
+
+    /// Whether an alert now would come too soon after the last one.
+    public func tooSoon(now: Date) -> Bool {
+        guard let last = lastAlert else { return false }
+        let gap = recovered ? Self.minimumGap : max(Self.minimumGap, prefs.alertRepeatMinutes * 60)
+        return now.timeIntervalSince(last) < gap
+    }
+
+    /// Feed every check in; true when the alert is due now.
+    public mutating func update(builds count: Int, now: Date) -> Bool {
+        guard prefs.alertsEnabled, count > max(1, Int(prefs.maxBuildsAtOnce)) else {
+            overSince = nil
+            recovered = true
+            return false
+        }
+        let since = overSince ?? now
+        overSince = since
+        guard now.timeIntervalSince(since) >= Self.wait, !tooSoon(now: now),
+              snoozedUntil.map({ now >= $0 }) ?? true else { return false }
+        noteAlert(now: now)
+        return true
+    }
+}
+
 /// The one-tap fix offered as a notification button.
 public struct AlertAction: Equatable, Sendable {
     public enum Kind: String, Sendable { case quit, trash, restart, pauseBuilds }

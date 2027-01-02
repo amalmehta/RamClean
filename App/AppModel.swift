@@ -107,6 +107,7 @@ final class AppModel: ObservableObject {
             guard prefs != oldValue else { return }
             Self.savePrefs(prefs)
             thresholds.prefs = prefs
+            buildCount.prefs = prefs
             if prefs.checkInterval != oldValue.checkInterval { scheduleTimer() }
             tick()
         }
@@ -196,6 +197,7 @@ final class AppModel: ObservableObject {
     private var lastNotified: [String: Date] = [:]
     private var lastAnyNotification: Date?
     private lazy var thresholds = ThresholdMonitor(prefs: prefs)
+    private lazy var buildCount = BuildCountMonitor(prefs: prefs)
     /// The disk alert waits for a fresh scan so it can name what to clear.
     var diskAlertWaitingForScan = false
     private var observers: [NSObjectProtocol] = []
@@ -757,6 +759,7 @@ final class AppModel: ObservableObject {
         case .alertSnooze:
             if let resource {
                 thresholds.snooze(resource, until: Date().addingTimeInterval(3600))
+                if resource == .cpu { buildCount.snooze(until: Date().addingTimeInterval(3600)) }
                 habitStore.log(.thresholdAlert, key: resource.rawValue, name: resource.title, detail: "snoozed for an hour", at: Date())
                 refreshEvents()
             }
@@ -828,8 +831,14 @@ final class AppModel: ObservableObject {
             case .memory: sendAlert(AlertRecommender.memory(s, list, grown: grown))
             case .cpu:
                 // Folders are read only now, for the few builds the alert names.
-                sendAlert(AlertRecommender.cpu(s, list, builds: BuildLoad.withDetails(builds),
-                                               buildLimit: Int(prefs.maxBuildsAtOnce), eased: easeLedger.keys))
+                let content = AlertRecommender.cpu(s, list, builds: BuildLoad.withDetails(builds),
+                                                   buildLimit: Int(prefs.maxBuildsAtOnce), eased: easeLedger.keys)
+                if content.action?.kind == .pauseBuilds {
+                    // The same alert the build count sends: once between them.
+                    guard !buildCount.tooSoon(now: now) else { continue }
+                    buildCount.noteAlert(now: now)
+                }
+                sendAlert(content)
             case .disk:
                 switch DiskAlertSource.choose(scannedAt: diskReport?.scannedAt, scanning: diskScanStep != nil, now: now) {
                 case .current: sendAlert(AlertRecommender.disk(s, diskReport, growth: diskGrowth))
@@ -841,6 +850,11 @@ final class AppModel: ObservableObject {
                     scanDisk(byUser: false)
                 }
             }
+        }
+        // Too many builds alerts on the count alone: CPU hovering at its line never gets there.
+        if buildCount.update(builds: builds.count, now: now),
+           let content = AlertRecommender.tooManyBuilds(s, BuildLoad.withDetails(builds), limit: Int(prefs.maxBuildsAtOnce)) {
+            sendAlert(content)
         }
     }
 

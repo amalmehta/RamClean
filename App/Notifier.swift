@@ -41,6 +41,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     /// Each alert's one-tap fix label ("Quit Spotify", "Trash uv"), so an older alert keeps
     /// its own button when a newer one arrives.
     private var fixTitles: [Resource: String] = [:]
+    /// Resources whose current fix is the alert's only button.
+    private var soloFixes: Set<Resource> = []
 
     /// Called with the button tapped and the notification's userInfo.
     var onAction: ((Action, [AnyHashable: Any]) -> Void)?
@@ -82,10 +84,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             ], intentIdentifiers: []),
             UNNotificationCategory(identifier: Self.alertCategory, actions: [show, snooze], intentIdentifiers: []),
         ]
+        // With one action macOS shows it as a button on the alert; with more it folds them all
+        // into an Options menu that only appears on hover, where Pause went unseen (2027-01-01).
         let fixes = fixTitles.map { resource, title in
-            UNNotificationCategory(identifier: Self.fixCategory(resource), actions: [
-                UNNotificationAction(identifier: Action.alertFix.rawValue, title: title, options: []), show, snooze,
-            ], intentIdentifiers: [])
+            let fix = UNNotificationAction(identifier: Action.alertFix.rawValue, title: title, options: [])
+            return UNNotificationCategory(identifier: Self.fixCategory(resource),
+                                          actions: soloFixes.contains(resource) ? [fix] : [fix, show, snooze],
+                                          intentIdentifiers: [])
         }
         UNUserNotificationCenter.current().setNotificationCategories(Set(fixed + fixes))
     }
@@ -95,6 +100,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         var info: [String: String] = ["resource": content.resource.rawValue]
         if let a = content.action {
             fixTitles[content.resource] = a.label
+            if a.kind == .pauseBuilds { soloFixes.insert(content.resource) } else { soloFixes.remove(content.resource) }
             registerCategories()
             info["fixKind"] = a.kind.rawValue
             info["fixTarget"] = a.target
@@ -107,7 +113,34 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         n.threadIdentifier = Self.alertCategory
         n.sound = .default
         n.attachments = Self.attachments(Art(content.resource))
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "alert-\(content.resource.rawValue)", content: n, trigger: nil))
+        // A request that reuses a delivered notification's identifier only updates the one
+        // already in Notification Center, with no banner. So each alert gets its own
+        // identifier, and the older alerts for the same resource are cleared first.
+        let base = "alert-\(content.resource.rawValue)"
+        let request = UNNotificationRequest(identifier: "\(base)-\(UUID().uuidString)", content: n, trigger: nil)
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { delivered in
+            let old = delivered.map(\.request.identifier).filter { $0 == base || $0.hasPrefix(base + "-") }
+            center.removeDeliveredNotifications(withIdentifiers: old)
+            center.add(request) { error in
+                if let error { Self.recordFailure(request.content.title, error) }
+            }
+        }
+    }
+
+    /// macOS refused a notification. Kept in a small file, since nothing on screen shows it.
+    private static func recordFailure(_ title: String, _ error: Error) {
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("RamClean") else { return }
+        let line = "\(ISO8601DateFormatter().string(from: Date()))\t\(title)\t\(error.localizedDescription)\n"
+        let file = dir.appendingPathComponent("notification-errors.log")
+        if let handle = try? FileHandle(forWritingTo: file) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(line.utf8))
+        } else {
+            try? Data(line.utf8).write(to: file)
+        }
     }
 
     func suggest(key: String, name: String, body: String) {
